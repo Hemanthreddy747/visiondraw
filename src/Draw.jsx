@@ -40,6 +40,15 @@ export default function Draw() {
   const [motion, setMotion] = useState({ moving: false, speed: 0 })
   const [trailView, setTrailView] = useState([])
   const [pose, setPose] = useState(null)
+  const [wall, setWall] = useState({ widthMm: 4000, heightMm: 2500 })
+  const [refPoints, setRefPoints] = useState([])
+  const [calibMode, setCalibMode] = useState(false)
+  const wallHRef = useRef(null)
+  const wallRef = useRef(wall)
+
+  useEffect(() => {
+    wallRef.current = wall
+  }, [wall])
 
   const videoRef = useRef(null)
   const overlayRef = useRef(null)
@@ -242,9 +251,9 @@ export default function Draw() {
     ctx.lineWidth = 1.5 * dpr
     ctx.stroke()
 
-    const coords = isCalibrated && result.spacePoint
-      ? `X ${result.spacePoint.x.toFixed(2)}  Y ${result.spacePoint.y.toFixed(2)}`
-      : `X ${point.x.toFixed(1)}  Y ${point.y.toFixed(1)}`
+    const coords = isCalibrated && result.mmX != null
+      ? `X ${result.mmX.toFixed(1)}mm  Y ${result.mmY.toFixed(1)}mm`
+      : `X ${point.x.toFixed(1)}px  Y ${point.y.toFixed(1)}px`
     const angleText = typeof result.angle === 'number' ? `  θ ${result.angle.toFixed(1)}°` : ''
     const label = `${shortLabel(result.value)} · ${coords}${angleText}`
     const topLeft = corners.reduce((best, p) => (p.x + p.y < best.x + best.y ? p : best), corners[0])
@@ -373,51 +382,88 @@ export default function Draw() {
           const angle = smoothAngle(previous?.angle, rawAngle)
           trackedRef.current.set(key, { point: smoothed, angle, value: result.value, lastSeen: now })
 
-          const correspondences = []
-          for (const [trackedKey, entry] of trackedRef.current) {
-            const known = MARKERS.find((m) => m.id === trackedKey)
-            if (known && now - entry.lastSeen <= TRACK_TIMEOUT_MS) {
-              correspondences.push({
-                x: entry.point.x / video.videoWidth,
-                y: entry.point.y / video.videoHeight,
-                u: known.u,
-                v: known.v,
-              })
+          // If wall calibration (4 reference points) exists, use it.
+          // Otherwise try marker-based calibration when enough known markers are visible.
+          if (!wallHRef.current) {
+            const correspondences = []
+            for (const [trackedKey, entry] of trackedRef.current) {
+              const known = MARKERS.find((m) => m.id === trackedKey)
+              if (known && now - entry.lastSeen <= TRACK_TIMEOUT_MS) {
+                correspondences.push({
+                  x: entry.point.x / video.videoWidth,
+                  y: entry.point.y / video.videoHeight,
+                  u: known.u,
+                  v: known.v,
+                })
+              }
             }
-          }
-          if (correspondences.length >= 4) {
-            calibrationRef.current = solveHomography(correspondences) ?? calibrationRef.current
+            if (correspondences.length >= 4) {
+              calibrationRef.current = solveHomography(correspondences) ?? calibrationRef.current
+            }
           }
 
           const activeCalibration = calibrationRef.current
           setCalibration(
             activeCalibration
-              ? { calibrated: true, error: activeCalibration.error, points: correspondences.length }
-              : { calibrated: false, error: 0, points: correspondences.length },
+              ? { calibrated: true, error: activeCalibration.error, points: wallHRef.current ? 4 : 0, source: wallHRef.current ? 'wall' : 'markers' }
+              : { calibrated: false, error: 0, points: 0, source: null },
           )
 
           const normalized = {
             x: smoothed.x / video.videoWidth,
             y: smoothed.y / video.videoHeight,
           }
-          const spacePoint = activeCalibration
-            ? applyHomography(activeCalibration.matrix, normalized)
-            : normalized
+
+          let spacePoint = normalized
+          let angleOut = angle
+          let mmX = smoothed.x
+          let mmY = smoothed.y
+
+          if (activeCalibration) {
+            // Transform all 4 corners into calibrated space, then compute center/rotation there.
+            // This matches the reference process and is more accurate for rotated cameras.
+            const wall = wallRef.current
+            const transformed = corners
+              .map((c) => applyHomography(activeCalibration.matrix, { x: c.x / video.videoWidth, y: c.y / video.videoHeight }))
+              .filter(Boolean)
+
+            if (transformed.length === 4) {
+              const mmCorners = transformed.map((p) => ({ x: p.x * wall.widthMm, y: p.y * wall.heightMm }))
+              mmX = (mmCorners[0].x + mmCorners[1].x + mmCorners[2].x + mmCorners[3].x) / 4
+              mmY = (mmCorners[0].y + mmCorners[1].y + mmCorners[2].y + mmCorners[3].y) / 4
+              angleOut = smoothAngle(previous?.angle, quadRotationDeg(mmCorners))
+              spacePoint = { x: mmX / wall.widthMm, y: mmY / wall.heightMm }
+            } else {
+              const p = applyHomography(activeCalibration.matrix, normalized)
+              if (p) {
+                spacePoint = p
+                mmX = p.x * wall.widthMm
+                mmY = p.y * wall.heightMm
+              }
+            }
+          }
+
+          // Store smoothed angle back (may have been recomputed in wall space).
+          trackedRef.current.set(key, { point: smoothed, angle: angleOut, value: result.value, lastSeen: now })
+
           refinedResult = {
             value: result.value,
             corners,
             point: smoothed,
-            angle,
+            angle: angleOut,
             spacePoint,
+            mmX: activeCalibration ? mmX : null,
+            mmY: activeCalibration ? mmY : null,
           }
           setPose({
             id: marker?.id ?? 'QR',
             x: smoothed.x,
             y: smoothed.y,
-            angle,
-            spaceX: spacePoint?.x ?? normalized.x,
-            spaceY: spacePoint?.y ?? normalized.y,
+            angle: angleOut,
+            spaceX: activeCalibration ? mmX : smoothed.x,
+            spaceY: activeCalibration ? mmY : smoothed.y,
             calibrated: Boolean(activeCalibration),
+            unit: activeCalibration ? 'mm' : 'px',
           })
           recordDetection(result.value)
         }
@@ -553,6 +599,36 @@ export default function Draw() {
     }
   }, [scanSample, stopCamera])
 
+  const handleCalibClick = (event) => {
+    if (!calibMode) return
+    const video = videoRef.current
+    if (!video?.videoWidth) return
+    const rect = video.getBoundingClientRect()
+    const nx = (event.clientX - rect.left) / rect.width
+    const ny = (event.clientY - rect.top) / rect.height
+    const x = nx * video.videoWidth
+    const y = ny * video.videoHeight
+    setRefPoints((pts) => {
+      const next = pts.length >= 4 ? [{ x, y, nx, ny }] : [...pts, { x, y, nx, ny }]
+      if (next.length === 4) {
+        const correspondences = [
+          { x: next[0].nx, y: next[0].ny, u: 0, v: 0 },
+          { x: next[1].nx, y: next[1].ny, u: 1, v: 0 },
+          { x: next[2].nx, y: next[2].ny, u: 1, v: 1 },
+          { x: next[3].nx, y: next[3].ny, u: 0, v: 1 },
+        ]
+        const H = solveHomography(correspondences)
+        if (H) {
+          wallHRef.current = H
+          calibrationRef.current = H
+          setCalibration({ calibrated: true, error: H.error, points: 4, source: 'wall' })
+          setCalibMode(false)
+        }
+      }
+      return next
+    })
+  }
+
   const copyValue = async (item) => {
     try {
       await navigator.clipboard.writeText(item.value)
@@ -565,7 +641,16 @@ export default function Draw() {
 
   const resetCalibration = () => {
     calibrationRef.current = null
+    wallHRef.current = null
     setCalibration(null)
+  }
+
+  const clearWallCalibration = () => {
+    wallHRef.current = null
+    calibrationRef.current = null
+    setRefPoints([])
+    setCalibration(null)
+    setCalibMode(false)
   }
 
   const isActive = status === 'scanning' || status === 'starting'
@@ -662,8 +747,8 @@ export default function Draw() {
           </span>
           <span className={`status-pill ${isCalibrated ? 'status-scanning' : ''}`}>
             {isCalibrated
-              ? `2D calibrated · ±${(calibration.error * 100).toFixed(1)}% (${calibration.points} markers)`
-              : '2D space: raw camera frame'}
+              ? `Calibrated ${calibration?.source === 'wall' ? `${wall.widthMm}×${wall.heightMm}mm` : '2D'}`
+              : 'Not calibrated (px)'}
           </span>
           <span className={`status-pill ${motion.moving ? 'status-scanning' : ''}`}>
             {motion.moving ? `Moving · ${motion.speed.toFixed(0)} px/s` : 'Object still'}
@@ -682,8 +767,66 @@ export default function Draw() {
           </p>
         )}
 
+        <section className="calib-panel">
+          <div className="calib-head">
+            <div>
+              <h2>Fixed camera calibration (real-world mm)</h2>
+              <p>For a fixed camera: enter wall size, press Calibrate, then click 4 wall corners on the video in order: TL, TR, BR, BL.</p>
+            </div>
+            <div className="calib-actions">
+              <button
+                type="button"
+                className={`btn ${calibMode ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => { setCalibMode((v) => !v); setRefPoints([]); }}
+              >
+                {calibMode ? 'Calibrating… (click video)' : calibration?.source === 'wall' ? 'Recalibrate' : 'Calibrate 4 points'}
+              </button>
+              {(refPoints.length > 0 || calibration?.source === 'wall') && (
+                <button type="button" className="btn btn-ghost" onClick={clearWallCalibration}>
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="calib-fields">
+            <label className="calib-field">
+              <span>Wall width (mm)</span>
+              <input
+                type="number"
+                min="1"
+                value={wall.widthMm}
+                onChange={(e) => setWall((w) => ({ ...w, widthMm: Number(e.target.value) || 0 }))}
+              />
+            </label>
+            <label className="calib-field">
+              <span>Wall height (mm)</span>
+              <input
+                type="number"
+                min="1"
+                value={wall.heightMm}
+                onChange={(e) => setWall((w) => ({ ...w, heightMm: Number(e.target.value) || 0 }))}
+              />
+            </label>
+            <div className="calib-status">
+              {calibMode ? (
+                <strong>
+                  Click corner {Math.min(refPoints.length + 1, 4)} / 4:{' '}
+                  {['Top-left', 'Top-right', 'Bottom-right', 'Bottom-left'][Math.min(refPoints.length, 3)]}
+                </strong>
+              ) : calibration?.source === 'wall' ? (
+                <span>Calibrated to {wall.widthMm} × {wall.heightMm} mm</span>
+              ) : (
+                <span>Not calibrated (showing pixels). Use 4-point calibration for mm accuracy.</span>
+              )}
+            </div>
+          </div>
+        </section>
+
         <div className="draw-workspace">
-          <div className={`viewfinder${isActive ? ' active' : ''}`}>
+          <div
+            className={`viewfinder${isActive ? ' active' : ''}${calibMode ? ' calib-mode' : ''}`}
+            onClick={handleCalibClick}
+          >
             <video
               ref={videoRef}
               className="camera-feed"
@@ -693,6 +836,20 @@ export default function Draw() {
               aria-label="Live camera footage"
             />
             <canvas ref={overlayRef} className="scan-overlay" aria-hidden="true" />
+
+            {refPoints.length > 0 && (
+              <div className="ref-points" aria-hidden="true">
+                {refPoints.map((p, i) => (
+                  <span
+                    key={i}
+                    className="ref-point"
+                    style={{ left: `${p.nx * 100}%`, top: `${p.ny * 100}%` }}
+                  >
+                    {['TL', 'TR', 'BR', 'BL'][i] || i + 1}
+                  </span>
+                ))}
+              </div>
+            )}
 
             {isActive && (
               <div className="viewfinder-ui" aria-hidden="true">
@@ -778,12 +935,12 @@ export default function Draw() {
                   </div>
                   <div className="precision-grid precision-grid-3">
                     <div>
-                      <span>{pose.calibrated ? 'X (2D space)' : 'X (px)'}</span>
-                      <code>{(pose.calibrated ? pose.spaceX : pose.x).toFixed(2)}</code>
+                      <span>{pose.calibrated ? 'X (mm)' : 'X (px)'}</span>
+                      <code>{(pose.calibrated ? pose.spaceX : pose.x).toFixed(1)}</code>
                     </div>
                     <div>
-                      <span>{pose.calibrated ? 'Y (2D space)' : 'Y (px)'}</span>
-                      <code>{(pose.calibrated ? pose.spaceY : pose.y).toFixed(2)}</code>
+                      <span>{pose.calibrated ? 'Y (mm)' : 'Y (px)'}</span>
+                      <code>{(pose.calibrated ? pose.spaceY : pose.y).toFixed(1)}</code>
                     </div>
                     <div>
                       <span>Rotation (θ)</span>

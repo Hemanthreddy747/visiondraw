@@ -3,7 +3,7 @@
 A responsive landing page and QR spatial-tracking workspace for VisionDraw, built with React 19 and Vite.
 
 - `/` — landing page
-- `/draw` — camera QR scanner with sub-pixel center tracking, 2D space calibration from M1–M6 marker positions, and a printable marker sheet
+- `#/draw` — camera tracker for a single standard QR Code Version 2 (`M0`, 25×25 modules) with sub-pixel center tracking, 4-point wall calibration to mm, and a printable marker sheet
 
 ## Getting started
 

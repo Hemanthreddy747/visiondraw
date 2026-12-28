@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import jsQR from 'jsqr'
-import AR from './vendor-aruco.js'
+import QRCode from 'qrcode'
 import { navigate } from './router'
 import {
   MARKERS,
   MARKER_BY_VALUE,
-  MARKER_BY_TAG_ID,
+  QR_ECC,
+  QR_QUIET_ZONE,
+  QR_VALUE,
+  QR_VERSION,
   applyHomography,
   quadCenter,
   quadRotationDeg,
@@ -19,13 +22,68 @@ const DEFAULT_SETTINGS = {
   scanFps: 20,
   accuracy: 'high', // high | balanced | fast
   smoothing: 0.45,
+  minSizePx: 30,
   showTrail: true,
   showLabels: true,
-  markerType: 'auto', // auto | aruco | qr
-  arucoDict: 'ARUCO_MIP_36h12',
 }
 const TRACK_TIMEOUT_MS = 1500
 const TRAIL_LENGTH = 24
+
+// Fixed Version 2 QR (25x25 modules) with a 4-module quiet zone and minimal payload.
+function createQrImage() {
+  const qr = QRCode.create(QR_VALUE, { version: QR_VERSION, errorCorrectionLevel: QR_ECC })
+  const size = qr.modules.size
+  const total = size + QR_QUIET_ZONE * 2
+  const px = 420
+  const cell = px / total
+  const canvas = document.createElement('canvas')
+  canvas.width = px
+  canvas.height = px
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, px, px)
+  ctx.fillStyle = '#000000'
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (qr.modules.get(y, x)) {
+        ctx.fillRect(
+          Math.floor((x + QR_QUIET_ZONE) * cell),
+          Math.floor((y + QR_QUIET_ZONE) * cell),
+          Math.ceil(cell),
+          Math.ceil(cell),
+        )
+      }
+    }
+  }
+  return canvas.toDataURL('image/png')
+}
+
+function validQuad(corners, minSide = 16) {
+  if (!corners || corners.length !== 4) return false
+  const sides = [0, 1, 2, 3].map((i) =>
+    Math.hypot(corners[(i + 1) % 4].x - corners[i].x, corners[(i + 1) % 4].y - corners[i].y),
+  )
+  if (Math.min(...sides) < minSide || Math.max(...sides) > Math.min(...sides) * 4) return false
+  const c = corners
+  const area = Math.abs(
+    (c[0].x * c[1].y - c[1].x * c[0].y) +
+    (c[1].x * c[2].y - c[2].x * c[1].y) +
+    (c[2].x * c[3].y - c[3].x * c[2].y) +
+    (c[3].x * c[0].y - c[0].x * c[3].y),
+  ) / 2
+  if (area < minSide * minSide) return false
+  let sign = 0
+  for (let i = 0; i < 4; i++) {
+    const a = c[i], b = c[(i + 1) % 4], d = c[(i + 2) % 4]
+    const cross = (b.x - a.x) * (d.y - b.y) - (b.y - a.y) * (d.x - b.x)
+    if (cross !== 0) {
+      const sgn = cross > 0 ? 1 : -1
+      if (sign === 0) sign = sgn
+      else if (sign !== sgn) return false
+    }
+  }
+  return true
+}
 
 function formatTime(date) {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -53,39 +111,7 @@ export default function Draw() {
   const [calibMode, setCalibMode] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settings, setSettings] = useState(DEFAULT_SETTINGS)
-  const qrImages = useMemo(() => {
-    try {
-      const dictName = settings.arucoDict || 'ARUCO_MIP_36h12'
-      const dict = new AR.Dictionary(dictName)
-      const n = Math.round(Math.sqrt(dict.nBits))
-      const code = dict.codeList[0]
-      const dim = dict.markSize
-      const size = 420
-      const canvas = document.createElement('canvas')
-      canvas.width = size; canvas.height = size
-      const ctx = canvas.getContext('2d')
-      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, size, size)
-      const cell = size / (dim + 2)
-      const off = cell
-      // js-aruco2 convention: black border and black '0' bits, white '1' bits.
-      ctx.fillStyle = '#000'
-      ctx.fillRect(off, off, dim * cell, dim * cell)
-      ctx.fillStyle = '#fff'
-      for (let y = 0; y < n; y++) {
-        for (let x = 0; x < n; x++) {
-          if (code[y * n + x] === '1') {
-            ctx.fillRect(off + (x + 1) * cell, off + (y + 1) * cell, Math.ceil(cell), Math.ceil(cell))
-          }
-        }
-      }
-      const url = canvas.toDataURL('image/png')
-      return { M0: url, TAG0: url }
-    } catch {
-      const fallback = new AR.Dictionary('ARUCO_MIP_36h12').generateSVG(0)
-      const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(fallback)}`
-      return { M0: url, TAG0: url }
-    }
-  }, [settings.arucoDict])
+  const qrImage = useMemo(() => createQrImage(), [])
   const wallHRef = useRef(null)
   const wallRef = useRef(wall)
   const settingsRef = useRef(settings)
@@ -104,7 +130,6 @@ export default function Draw() {
   const streamRef = useRef(null)
   const timerRef = useRef(null)
   const detectorRef = useRef(null)
-  const arucoRef = useRef(null)
   const scanningRef = useRef(false)
   const inFlightRef = useRef(false)
   const lastCodeRef = useRef({ value: '', at: 0 })
@@ -355,95 +380,31 @@ export default function Draw() {
       const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
 
       let result = null
-
-      // ArUco marker detection (js-aruco2) - fast, precise corners.
       const s = settingsRef.current
-      const arucoEnabled = s.markerType === 'aruco' || s.markerType === 'auto'
-      if (arucoEnabled) {
-        try {
-          const dictName = s.arucoDict || 'ARUCO_MIP_36h12'
-          if (!arucoRef.current || arucoRef.current._dictName !== dictName) {
-            arucoRef.current = new AR.Detector({ dictionaryName: dictName })
-            arucoRef.current._dictName = dictName
-          }
-          const markers = arucoRef.current.detect(imageData)
-          if (markers && markers.length > 0) {
-            const valid = markers.filter((m) => {
-              if (!m.corners || m.corners.length !== 4) return false
-              if (m.id === undefined || m.id === null || m.id < 0) return false
-              const c = m.corners
-              const sides = [0, 1, 2, 3].map((i) => Math.hypot(c[(i + 1) % 4].x - c[i].x, c[(i + 1) % 4].y - c[i].y))
-              const perim = sides[0] + sides[1] + sides[2] + sides[3]
-              const area = Math.abs(
-                (c[0].x * c[1].y - c[1].x * c[0].y) +
-                (c[1].x * c[2].y - c[2].x * c[1].y) +
-                (c[2].x * c[3].y - c[3].x * c[2].y) +
-                (c[3].x * c[0].y - c[0].x * c[3].y)
-              ) / 2
-              if (perim < 30 || area < 60) return false
-              const minSide = Math.min(...sides)
-              const maxSide = Math.max(...sides)
-              if (maxSide > minSide * 4) return false
-              let sign = 0
-              for (let i = 0; i < 4; i++) {
-                const a = c[i], b = c[(i + 1) % 4], d = c[(i + 2) % 4]
-                const cross = (b.x - a.x) * (d.y - b.y) - (b.y - a.y) * (d.x - b.x)
-                if (cross !== 0) { const sgn = cross > 0 ? 1 : -1; if (sign === 0) sign = sgn; else if (sign !== sgn) return false }
-              }
-              return true
-            })
+      const minSide = s.minSizePx ?? 30
 
-            if (valid.length > 0) {
-              // Best bit-code match first (lowest hamming distance), then dedupe overlapping detections.
-              const centerOf = (v) => ({
-                cx: (v.corners[0].x + v.corners[1].x + v.corners[2].x + v.corners[3].x) / 4,
-                cy: (v.corners[0].y + v.corners[1].y + v.corners[2].y + v.corners[3].y) / 4,
-              })
-              const ranked = valid
-                .slice()
-                .sort((a, b) => (a.distance ?? 999) - (b.distance ?? 999))
-              const unique = []
-              for (const cand of ranked) {
-                const p = centerOf(cand)
-                if (!unique.some((u) => Math.hypot(u.cx - p.cx, u.cy - p.cy) < 12)) {
-                  unique.push({ ...p, v: cand })
-                }
-              }
-              let m = unique[0].v
-              if (unique.length > 1 && trackedRef.current.size > 0) {
-                let last = null
-                for (const e of trackedRef.current.values()) if (!last || e.lastSeen > last.lastSeen) last = e
-                if (last?.point) {
-                  m = unique
-                    .sort((a, b) => Math.hypot(a.cx - last.point.x, a.cy - last.point.y) - Math.hypot(b.cx - last.point.x, b.cy - last.point.y))[0].v
-                }
-              }
-              const corners = m.corners.map((c) => ({ x: c.x, y: c.y }))
-              const known = MARKER_BY_TAG_ID.get(m.id)
-              result = { value: known?.value ?? `${dictName}:${m.id}`, corners, tagId: m.id }
-            }
-          }
-        } catch {
-          // no detection
-        }
-      }
-
-      // QR fallback (enabled in qr/auto modes).
-      const allowQr = settingsRef.current.markerType === 'qr' || settingsRef.current.markerType === 'auto'
-      if (!result && allowQr && detectorRef.current) {
+      // Native QR decoder first (fast), then jsQR as a reliable fallback.
+      if (detectorRef.current) {
         try {
           const codes = await detectorRef.current.detect(canvas)
-          const code = codes?.[0]
-          if (code?.cornerPoints?.length === 4) result = { value: code.rawValue, corners: code.cornerPoints }
+          const code = codes?.find((c) => c.rawValue === QR_VALUE && validQuad(c.cornerPoints, minSide))
+          if (code) result = { value: code.rawValue, corners: code.cornerPoints }
         } catch {
           detectorRef.current = null
         }
       }
 
-      if (!result && allowQr) {
+      if (!result) {
         const decoded = jsQR(imageData.data, imageData.width, imageData.height)
-        if (decoded?.location?.cornerPoints?.length === 4) {
-          result = { value: decoded.data, corners: decoded.location.cornerPoints }
+        const loc = decoded?.location
+        const corners = loc && [
+          loc.topLeftCorner,
+          loc.topRightCorner,
+          loc.bottomRightCorner,
+          loc.bottomLeftCorner,
+        ]
+        if (decoded?.data === QR_VALUE && validQuad(corners, minSide)) {
+          result = { value: decoded.data, corners }
         }
       }
 
@@ -604,7 +565,7 @@ export default function Draw() {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       const origin = window.location.origin
       setError(
-        `Camera access needs a secure context (HTTPS or localhost). You are on "${origin}". Open http://localhost:5173/draw on this computer, or use HTTPS for network/LAN access.`,
+        `Camera access needs a secure context (HTTPS or localhost). You are on "${origin}". Open http://localhost:5173/#/draw on this computer, or use HTTPS for network/LAN access.`,
       )
       setStatus('error')
       return
@@ -797,7 +758,7 @@ export default function Draw() {
             <p className="section-label">Draw · moving object tracking</p>
             <h1 className="draw-title">Track a moving object with a marker</h1>
             <p className="draw-subtitle">
-              Stick one ArUco marker (ID 0) on the top surface of the
+              Stick one small QR Code Version 2 sticker (M0) on the top surface of the
               object, start the fixed camera, and track its exact X, Y position and rotation in real time.
             </p>
           </div>
@@ -1097,10 +1058,10 @@ export default function Draw() {
           <div className="marker-sheet-head">
             <div>
               <p className="section-label">Marker</p>
-              <h2 id="marker-sheet-title">{settings.arucoDict} (ID 0)</h2>
+              <h2 id="marker-sheet-title">QR Code Version 2 · {QR_VALUE}</h2>
               <p>
-                36-bit low-density marker (8×8 modules incl. border) for fast, precise tracking.
-                Print it, keep the white border, and stick it flat on the top surface of the object.
+                Standard QR Version 2 (25×25 modules, 33×33 with quiet zone), minimum payload "{QR_VALUE}".
+                Smallest single-marker setup — print ~30 mm or larger, keep the white border, and stick it flat on the top surface.
               </p>
             </div>
             <button type="button" className="btn btn-secondary" onClick={() => window.print()}>
@@ -1113,10 +1074,10 @@ export default function Draw() {
               {MARKERS.map((marker) => (
                 <div className="marker-card marker-card-minimal" key={marker.id}>
                   <div className="marker-card-top">
-                    <strong>{settings.arucoDict}</strong>
-                    <span>ID: 0</span>
+                    <strong>QR V{QR_VERSION}</strong>
+                    <span>ID: {marker.id}</span>
                   </div>
-                  {qrImages[marker.id] ? (
+                  {qrImage ? (
                     <button
                       type="button"
                       className="marker-zoom"
@@ -1124,8 +1085,8 @@ export default function Draw() {
                       aria-label={`Enlarge ${marker.id}`}
                     >
                       <img
-                        src={qrImages[marker.id]}
-                        alt={`QR code ${marker.value}`}
+                        src={qrImage}
+                        alt={`QR code Version 2 ${marker.value}`}
                         width="220"
                         height="220"
                       />
@@ -1134,12 +1095,12 @@ export default function Draw() {
                     <div className="marker-placeholder" />
                   )}
                   <div className="marker-card-foot">
-                    <code>{settings.arucoDict} id=0</code>
-                    {qrImages[marker.id] && (
+                    <code>QR V{QR_VERSION} · {marker.value}</code>
+                    {qrImage && (
                       <a
                         className="btn btn-secondary"
-                        href={qrImages[marker.id]}
-                        download={`ArUco-${settings.arucoDict}-id0.png`}
+                        href={qrImage}
+                        download={`VisionDraw-QR-V${QR_VERSION}-${marker.value}.png`}
                       >
                         Save
                       </a>
@@ -1177,7 +1138,7 @@ export default function Draw() {
                 <g transform="translate(130,120)">
                   <g transform="matrix(0.55,-0.24,0.55,0.24,0,0)">
                     <rect x="-34" y="-34" width="68" height="68" rx="3" fill="#ffffff" stroke="#e5e7eb" />
-                    {qrImages.TAG0 && <image href={qrImages.TAG0} x="-30" y="-30" width="60" height="60" />}
+                    {qrImage && <image href={qrImage} x="-30" y="-30" width="60" height="60" />}
                     {/* rotation indicator */}
                     <path d="M42 -10 A18 18 0 0 1 30 18" fill="none" stroke="#ef4444" strokeWidth="1.8" />
                     <polygon points="30,18 35,10 24,12" fill="#ef4444" />
@@ -1192,7 +1153,7 @@ export default function Draw() {
                 <path d="M176 98 C200 88, 214 90, 222 102" fill="none" stroke="#ef4444" strokeWidth="1.8" strokeLinecap="round" />
                 <polygon points="176,98 184,94 182,103" fill="#ef4444" />
                 <text x="214" y="116" fontSize="11" fill="#ef4444" fontFamily="Inter, system-ui, sans-serif" fontWeight="700">Marker on top</text>
-                <text x="214" y="129" fontSize="9" fill="#6b7280" fontFamily="Inter, system-ui, sans-serif">{settings.arucoDict} · id 0</text>
+                <text x="214" y="129" fontSize="9" fill="#6b7280" fontFamily="Inter, system-ui, sans-serif">QR V{QR_VERSION} · {QR_VALUE}</text>
 
                 {/* XY axes */}
                 <path d="M48 196 L78 196" stroke="#3b82f6" strokeWidth="1.5" />
@@ -1226,20 +1187,12 @@ export default function Draw() {
               </label>
 
               <label className="setting-row">
-                <span>Marker type</span>
-                <select value={settings.markerType} onChange={(e) => setSettings((s) => ({ ...s, markerType: e.target.value }))}>
-                  <option value="auto">Auto (ArUco + QR)</option>
-                  <option value="aruco">ArUco marker only</option>
-                  <option value="qr">QR code only</option>
-                </select>
-              </label>
-
-              <label className="setting-row">
-                <span>ArUco dictionary</span>
-                <select value={settings.arucoDict} onChange={(e) => setSettings((s) => ({ ...s, arucoDict: e.target.value }))}>
-                  <option value="ARUCO_MIP_36h12">ARUCO_MIP_36h12 (36-bit, recommended)</option>
-                  <option value="ARUCO">ARUCO (original)</option>
-                </select>
+                <span>Minimum marker size (px)</span>
+                <div className="setting-control">
+                  <input type="range" min="16" max="120" step="2" value={settings.minSizePx}
+                    onChange={(e) => setSettings((s) => ({ ...s, minSizePx: Number(e.target.value) }))} />
+                  <strong>{settings.minSizePx} px</strong>
+                </div>
               </label>
 
               <label className="setting-row">
@@ -1272,12 +1225,12 @@ export default function Draw() {
                   onChange={(e) => setSettings((s) => ({ ...s, showLabels: e.target.checked }))} />
               </label>
 
-              <p className="settings-note">Higher fps = faster tracking but more CPU. High accuracy uses sub-pixel corner refinement for precise X/Y/rotation.</p>
+              <p className="settings-note">Only QR Version 2 "{QR_VALUE}" is tracked. Higher fps = faster tracking but more CPU. Minimum marker size filters out small false detections; High accuracy uses sub-pixel corner refinement for precise X/Y/rotation.</p>
             </div>
           </div>
         )}
 
-        {focusedMarker && qrImages[focusedMarker] && (
+        {focusedMarker && qrImage && (
           <div className="marker-modal" role="dialog" aria-modal="true" aria-label={`Marker ${focusedMarker}`}>
             <button
               type="button"
@@ -1287,17 +1240,17 @@ export default function Draw() {
             />
             <div className="marker-modal-card">
               <div className="marker-modal-head">
-                <strong>{focusedMarker}</strong>
+                <strong>QR Version {QR_VERSION} · {focusedMarker}</strong>
                 <button type="button" className="btn btn-secondary" onClick={() => setFocusedMarker(null)}>
                   Close
                 </button>
               </div>
               <img
-                src={qrImages[focusedMarker]}
-                alt={`QR code ${focusedMarker} enlarged`}
+                src={qrImage}
+                alt={`QR code Version ${QR_VERSION} ${focusedMarker} enlarged`}
                 className="marker-modal-img"
               />
-              <p>ArUco MIP 36h12 marker (ID 0) · 8×8 modules · show this full-screen for far-distance scanning.</p>
+              <p>Standard QR Version 2 · 25×25 modules (33×33 with quiet zone) · payload "{QR_VALUE}" · show full-screen for far-distance scanning.</p>
             </div>
           </div>
         )}

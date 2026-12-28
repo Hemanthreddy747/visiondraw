@@ -1,11 +1,14 @@
-// Single ArUco MIP 36h12 marker (ID 0) - 36-bit, fast and precise for tracking.
-// 6x6 data + border = 8x8 modules (low density).
+// Single standard QR Code Version 2 (25x25 modules) carrying the shortest ID.
+export const QR_VERSION = 2
+export const QR_ECC = 'M'
+export const QR_QUIET_ZONE = 4
+export const QR_VALUE = 'M0'
+
 export const MARKERS = [
-  { id: 'M0', value: 'ARUCO_MIP_36h12:0', tagId: 0, u: 0.5, v: 0.5, row: 1, col: 1 },
+  { id: QR_VALUE, value: QR_VALUE, u: 0.5, v: 0.5, row: 1, col: 1 },
 ]
 
 export const MARKER_BY_VALUE = new Map(MARKERS.map((marker) => [marker.value, marker]))
-export const MARKER_BY_TAG_ID = new Map(MARKERS.map((marker) => [marker.tagId, marker]))
 
 function luma(imageData, x, y) {
   const xi = Math.max(0, Math.min(imageData.width - 1, Math.round(x)))

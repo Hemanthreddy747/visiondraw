@@ -1,10 +1,11 @@
-// Single minimal-data QR (Version 2, 25x25) for long-distance detection.
-// Payload is just "1" (minimum data).
+// Single ArUco MIP 36h12 marker (ID 0) - 36-bit, fast and precise for tracking.
+// 6x6 data + border = 8x8 modules (low density).
 export const MARKERS = [
-  { id: 'M1', value: '1', u: 0.5, v: 0.5, row: 1, col: 1 },
+  { id: 'M0', value: 'ARUCO_MIP_36h12:0', tagId: 0, u: 0.5, v: 0.5, row: 1, col: 1 },
 ]
 
 export const MARKER_BY_VALUE = new Map(MARKERS.map((marker) => [marker.value, marker]))
+export const MARKER_BY_TAG_ID = new Map(MARKERS.map((marker) => [marker.tagId, marker]))
 
 function luma(imageData, x, y) {
   const xi = Math.max(0, Math.min(imageData.width - 1, Math.round(x)))

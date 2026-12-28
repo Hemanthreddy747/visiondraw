@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+﻿import { useCallback, useEffect, useRef, useState } from 'react'
 import jsQR from 'jsqr'
-import QRCode from 'qrcode'
+import AR from './vendor-aruco.js'
 import { navigate } from './router'
 import {
   MARKERS,
   MARKER_BY_VALUE,
+  MARKER_BY_TAG_ID,
   applyHomography,
   quadCenter,
   quadRotationDeg,
@@ -14,7 +15,7 @@ import {
   solveHomography,
 } from './qrTracking'
 
-const SAMPLE_INTERVAL_MS = 80
+const SAMPLE_INTERVAL_MS = 50
 const TRACK_TIMEOUT_MS = 1500
 const TRAIL_LENGTH = 24
 
@@ -35,7 +36,29 @@ export default function Draw() {
   const [copiedId, setCopiedId] = useState(null)
   const [tracked, setTracked] = useState([])
   const [calibration, setCalibration] = useState(null)
-  const [qrImages, setQrImages] = useState({})
+  const [qrImages] = useState(() => {
+    try {
+      const dict = AR.DICTIONARIES.ARUCO_MIP_36h12
+      const n = Math.sqrt(dict.nBits)
+      const code = BigInt(dict.codeList[0])
+      const dim = n + 2
+      const size = 420
+      const canvas = document.createElement('canvas')
+      canvas.width = size; canvas.height = size
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = '#fff'; ctx.fillRect(0,0,size,size)
+      const cell = size/(dim+2); const off = cell
+      ctx.fillStyle = '#000'
+      for (let y=0;y<dim;y++) for (let x=0;x<dim;x++) {
+        const isBorder = x===0||y===0||x===dim-1||y===dim-1
+        let black = isBorder
+        if (!isBorder) { const bitIndex = BigInt((y-1)*n + (x-1)); const shift = BigInt(dict.nBits-1)-bitIndex; black = ((code>>shift)&1n)===1n }
+        if (black) ctx.fillRect(off+x*cell, off+y*cell, Math.ceil(cell), Math.ceil(cell))
+      }
+      const url = canvas.toDataURL('image/png')
+      return { M0:url, TAG0:url }
+    } catch { const base = import.meta.env.BASE_URL || '/'; return { M0: base + 'tag36h11-0.png', TAG0: base + 'tag36h11-0.png' } }
+  })
   const [focusedMarker, setFocusedMarker] = useState(null)
   const [motion, setMotion] = useState({ moving: false, speed: 0 })
   const [trailView, setTrailView] = useState([])
@@ -56,6 +79,7 @@ export default function Draw() {
   const streamRef = useRef(null)
   const timerRef = useRef(null)
   const detectorRef = useRef(null)
+  const arucoRef = useRef(null)
   const scanningRef = useRef(false)
   const inFlightRef = useRef(false)
   const lastCodeRef = useRef({ value: '', at: 0 })
@@ -64,29 +88,6 @@ export default function Draw() {
   const rafRef = useRef(null)
   const lastSampleRef = useRef(0)
   const trailRef = useRef([])
-
-  useEffect(() => {
-    let cancelled = false
-    Promise.all(
-      MARKERS.map(async (marker) => [
-        marker.id,
-        await QRCode.toDataURL(marker.value, {
-          version: 2,
-          width: 420,
-          margin: 4,
-          errorCorrectionLevel: 'H',
-          color: { dark: '#000000', light: '#ffffff' },
-        }),
-      ]),
-    )
-      .then((entries) => {
-        if (!cancelled) setQrImages(Object.fromEntries(entries))
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [])
 
   const clearOverlay = useCallback(() => {
     const overlay = overlayRef.current
@@ -254,8 +255,8 @@ export default function Draw() {
     const coords = isCalibrated && result.mmX != null
       ? `X ${result.mmX.toFixed(1)}mm  Y ${result.mmY.toFixed(1)}mm`
       : `X ${point.x.toFixed(1)}px  Y ${point.y.toFixed(1)}px`
-    const angleText = typeof result.angle === 'number' ? `  θ ${result.angle.toFixed(1)}°` : ''
-    const label = `${shortLabel(result.value)} · ${coords}${angleText}`
+    const angleText = typeof result.angle === 'number' ? `  Î¸ ${result.angle.toFixed(1)}Â°` : ''
+    const label = `${shortLabel(result.value)} Â· ${coords}${angleText}`
     const topLeft = corners.reduce((best, p) => (p.x + p.y < best.x + best.y ? p : best), corners[0])
     ctx.font = `600 ${12 * dpr}px Inter, system-ui, sans-serif`
     const textWidth = ctx.measureText(label).width
@@ -329,7 +330,24 @@ export default function Draw() {
 
       let result = null
 
-      if (detectorRef.current) {
+      // ArUco MIP 36h12 (js-aruco2) - fast, precise corners, designed for tracking.
+      try {
+        if (!arucoRef.current) arucoRef.current = new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12' })
+        const markers = arucoRef.current.detect(imageData)
+        if (markers && markers.length > 0) {
+          const m = markers[0]
+          if (m.corners && m.corners.length === 4) {
+            const corners = m.corners.map((c) => ({ x: c.x, y: c.y }))
+            const marker = MARKER_BY_TAG_ID.get(m.id)
+            result = { value: marker?.value ?? `ARUCO_MIP_36h12:${m.id}`, corners, tagId: m.id }
+          }
+        }
+      } catch {
+        // fall through to QR
+      }
+
+      // QR fallbacks
+      if (!result && detectorRef.current) {
         try {
           const codes = await detectorRef.current.detect(canvas)
           if (codes?.length) {
@@ -344,27 +362,6 @@ export default function Draw() {
         const decoded = jsQR(imageData.data, imageData.width, imageData.height)
         if (decoded) {
           result = { value: decoded.data, corners: decoded.location?.cornerPoints }
-        }
-      }
-
-      // ROI fallback: when the QR is small/moving, scan around last known position.
-      if (!result && trackedRef.current.size > 0) {
-        let last = null
-        for (const entry of trackedRef.current.values()) {
-          if (!last || entry.lastSeen > last.lastSeen) last = entry
-        }
-        if (last?.point) {
-          const size = Math.round(Math.max(video.videoWidth, video.videoHeight) * 0.45)
-          const sx0 = Math.max(0, Math.min(video.videoWidth - size, Math.round(last.point.x - size / 2)))
-          const sy0 = Math.max(0, Math.min(video.videoHeight - size, Math.round(last.point.y - size / 2)))
-          const roi = ctx.getImageData(sx0, sy0, size, size)
-          const decodedRoi = jsQR(roi.data, roi.width, roi.height)
-          if (decodedRoi?.location?.cornerPoints) {
-            result = {
-              value: decodedRoi.data,
-              corners: decodedRoi.location.cornerPoints.map((p) => ({ x: p.x + sx0, y: p.y + sy0 })),
-            }
-          }
         }
       }
 
@@ -577,6 +574,8 @@ export default function Draw() {
       scanningRef.current = true
       setStatus('scanning')
 
+
+
       const loop = async (time) => {
         if (!scanningRef.current) return
         if (time - lastSampleRef.current >= SAMPLE_INTERVAL_MS) {
@@ -710,11 +709,11 @@ export default function Draw() {
       <main className="container draw-main">
         <div className="draw-head">
           <div>
-            <p className="section-label">Draw · moving object tracking</p>
-            <h1 className="draw-title">Track a moving object with a QR marker</h1>
+            <p className="section-label">Draw Â· moving object tracking</p>
+            <h1 className="draw-title">Track a moving object with a marker</h1>
             <p className="draw-subtitle">
-              Stick one minimal QR marker (data: "1") onto the top surface of the object, start the
-              fixed camera, and track its exact X, Y position and rotation in real time.
+              Stick one ArUco 36h12 marker (ID 0, 36-bit low-density) on the top surface of the
+              object, start the fixed camera, and track its exact X, Y position and rotation in real time.
             </p>
           </div>
           <div className="draw-actions">
@@ -724,7 +723,7 @@ export default function Draw() {
               onClick={startCamera}
               disabled={isActive}
             >
-              {status === 'starting' ? 'Starting…' : 'Start'}
+              {status === 'starting' ? 'Startingâ€¦' : 'Start'}
             </button>
             <button
               type="button"
@@ -741,17 +740,17 @@ export default function Draw() {
           <span className={`status-pill status-${status}`}>
             <span className="status-dot" />
             {status === 'idle' && 'Camera off'}
-            {status === 'starting' && 'Requesting camera…'}
-            {status === 'scanning' && `Tracking · ${samples} samples`}
+            {status === 'starting' && 'Requesting cameraâ€¦'}
+            {status === 'scanning' && `Tracking Â· ${samples} samples`}
             {status === 'error' && 'Camera error'}
           </span>
           <span className={`status-pill ${isCalibrated ? 'status-scanning' : ''}`}>
             {isCalibrated
-              ? `Calibrated ${calibration?.source === 'wall' ? `${wall.widthMm}×${wall.heightMm}mm` : '2D'}`
+              ? `Calibrated ${calibration?.source === 'wall' ? `${wall.widthMm}Ã—${wall.heightMm}mm` : '2D'}`
               : 'Not calibrated (px)'}
           </span>
           <span className={`status-pill ${motion.moving ? 'status-scanning' : ''}`}>
-            {motion.moving ? `Moving · ${motion.speed.toFixed(0)} px/s` : 'Object still'}
+            {motion.moving ? `Moving Â· ${motion.speed.toFixed(0)} px/s` : 'Object still'}
           </span>
           {isCalibrated && (
             <button type="button" className="btn btn-ghost" onClick={resetCalibration}>
@@ -779,7 +778,7 @@ export default function Draw() {
                 className={`btn ${calibMode ? 'btn-primary' : 'btn-secondary'}`}
                 onClick={() => { setCalibMode((v) => !v); setRefPoints([]); }}
               >
-                {calibMode ? 'Calibrating… (click video)' : calibration?.source === 'wall' ? 'Recalibrate' : 'Calibrate 4 points'}
+                {calibMode ? 'Calibratingâ€¦ (click video)' : calibration?.source === 'wall' ? 'Recalibrate' : 'Calibrate 4 points'}
               </button>
               {(refPoints.length > 0 || calibration?.source === 'wall') && (
                 <button type="button" className="btn btn-ghost" onClick={clearWallCalibration}>
@@ -814,7 +813,7 @@ export default function Draw() {
                   {['Top-left', 'Top-right', 'Bottom-right', 'Bottom-left'][Math.min(refPoints.length, 3)]}
                 </strong>
               ) : calibration?.source === 'wall' ? (
-                <span>Calibrated to {wall.widthMm} × {wall.heightMm} mm</span>
+                <span>Calibrated to {wall.widthMm} Ã— {wall.heightMm} mm</span>
               ) : (
                 <span>Not calibrated (showing pixels). Use 4-point calibration for mm accuracy.</span>
               )}
@@ -920,7 +919,7 @@ export default function Draw() {
                     key={item.key}
                     className={`space-point${item.key === primary?.key ? ' primary' : ''}`}
                     style={mapPoint(p)}
-                    title={`${item.id} X ${p.x.toFixed(3)} Y ${p.y.toFixed(3)} θ ${pose?.angle?.toFixed(1) ?? 0}°`}
+                    title={`${item.id} X ${p.x.toFixed(3)} Y ${p.y.toFixed(3)} Î¸ ${pose?.angle?.toFixed(1) ?? 0}Â°`}
                   />
                 )
               })}
@@ -943,8 +942,8 @@ export default function Draw() {
                       <code>{(pose.calibrated ? pose.spaceY : pose.y).toFixed(1)}</code>
                     </div>
                     <div>
-                      <span>Rotation (θ)</span>
-                      <code>{pose.angle.toFixed(2)}°</code>
+                      <span>Rotation (Î¸)</span>
+                      <code>{pose.angle.toFixed(2)}Â°</code>
                     </div>
                   </div>
                   <p className="precision-note">
@@ -954,8 +953,8 @@ export default function Draw() {
                 </>
               ) : (
                 <p className="precision-note">
-                  Stick a QR on the object and point the fixed camera at it. The red dot will show
-                  its precise X, Y position and rotation angle.
+                  Stick the AprilTag on the object and point the fixed camera at it. The red dot will
+                  show its precise X, Y position and rotation angle.
                 </p>
               )}
             </div>
@@ -977,7 +976,7 @@ export default function Draw() {
 
         <section className="results-panel" aria-live="polite">
           <div className="results-head">
-            <h2>Detected QR codes</h2>
+            <h2>Detected markers</h2>
             {detections.length > 0 && (
               <button type="button" className="btn btn-ghost" onClick={() => setDetections([])}>
                 Clear
@@ -987,7 +986,7 @@ export default function Draw() {
 
           {detections.length === 0 ? (
             <p className="results-empty">
-              No QR codes yet. Point your camera at a code to see its contents here.
+              No markers yet. Point your camera at the AprilTag to see its position here.
             </p>
           ) : (
             <ul className="detection-list">
@@ -1009,12 +1008,11 @@ export default function Draw() {
         <section className="marker-sheet" aria-labelledby="marker-sheet-title">
           <div className="marker-sheet-head">
             <div>
-              <p className="section-label">Minimal marker</p>
-              <h2 id="marker-sheet-title">1 minimal QR code (data: "1")</h2>
+              <p className="section-label">Marker</p>
+              <h2 id="marker-sheet-title">ArUco MIP 36h12 (ID 0)</h2>
               <p>
-                Single Version 2 QR (25 × 25 modules) with minimum data (<code>1</code>). Low density,
-                high error correction, wide white border — print it and stick it on the top surface of
-                the object.
+                36-bit low-density marker (8Ã—8 modules incl. border) for fast, precise tracking.
+                Print it, keep the white border, and stick it flat on the top surface of the object.
               </p>
             </div>
             <button type="button" className="btn btn-secondary" onClick={() => window.print()}>
@@ -1027,8 +1025,8 @@ export default function Draw() {
               {MARKERS.map((marker) => (
                 <div className="marker-card marker-card-minimal" key={marker.id}>
                   <div className="marker-card-top">
-                    <strong>{marker.id}</strong>
-                    <span>code: {marker.value}</span>
+                    <strong>ArUco MIP 36h12</strong>
+                    <span>ID: 0</span>
                   </div>
                   {qrImages[marker.id] ? (
                     <button
@@ -1048,12 +1046,12 @@ export default function Draw() {
                     <div className="marker-placeholder" />
                   )}
                   <div className="marker-card-foot">
-                    <code>{marker.value}</code>
+                    <code>ARUCO_MIP_36h12 id=0</code>
                     {qrImages[marker.id] && (
                       <a
                         className="btn btn-secondary"
                         href={qrImages[marker.id]}
-                        download={`QR-${marker.value}.png`}
+                        download="ArUco-MIP-36h12-id0.png"
                       >
                         Save
                       </a>
@@ -1091,7 +1089,7 @@ export default function Draw() {
                 <g transform="translate(130,120)">
                   <g transform="matrix(0.55,-0.24,0.55,0.24,0,0)">
                     <rect x="-34" y="-34" width="68" height="68" rx="3" fill="#ffffff" stroke="#e5e7eb" />
-                    {qrImages.M1 && <image href={qrImages.M1} x="-30" y="-30" width="60" height="60" />}
+                    {qrImages.TAG0 && <image href={qrImages.TAG0} x="-30" y="-30" width="60" height="60" />}
                     {/* rotation indicator */}
                     <path d="M42 -10 A18 18 0 0 1 30 18" fill="none" stroke="#ef4444" strokeWidth="1.8" />
                     <polygon points="30,18 35,10 24,12" fill="#ef4444" />
@@ -1106,7 +1104,7 @@ export default function Draw() {
                 <path d="M176 98 C200 88, 214 90, 222 102" fill="none" stroke="#ef4444" strokeWidth="1.8" strokeLinecap="round" />
                 <polygon points="176,98 184,94 182,103" fill="#ef4444" />
                 <text x="214" y="116" fontSize="11" fill="#ef4444" fontFamily="Inter, system-ui, sans-serif" fontWeight="700">QR on top</text>
-                <text x="214" y="129" fontSize="9" fill="#6b7280" fontFamily="Inter, system-ui, sans-serif">code "1"</text>
+                <text x="214" y="129" fontSize="9" fill="#6b7280" fontFamily="Inter, system-ui, sans-serif">36h12 id 0</text>
 
                 {/* XY axes */}
                 <path d="M48 196 L78 196" stroke="#3b82f6" strokeWidth="1.5" />
@@ -1116,7 +1114,7 @@ export default function Draw() {
                 <text x="80" y="199" fontSize="9" fill="#3b82f6" fontFamily="Inter, system-ui, sans-serif" fontWeight="700">X</text>
                 <text x="40" y="168" fontSize="9" fill="#3b82f6" fontFamily="Inter, system-ui, sans-serif" fontWeight="700">Y</text>
               </svg>
-              <p className="object-demo-note">Stick QR on the top surface. Fixed camera reads X, Y, and rotation (θ).</p>
+              <p className="object-demo-note">Stick QR on the top surface. Fixed camera reads X, Y, and rotation (Î¸).</p>
             </div>
           </div>
         </section>
@@ -1141,7 +1139,7 @@ export default function Draw() {
                 alt={`QR code ${focusedMarker} enlarged`}
                 className="marker-modal-img"
               />
-              <p>Single-digit code <code>{focusedMarker.replace('M', '')}</code> · Version 1 (21×21) · show this full-screen for far-distance scanning.</p>
+              <p>ArUco MIP 36h12 marker (ID 0) Â· 8Ã—8 modules Â· show this full-screen for far-distance scanning.</p>
             </div>
           </div>
         )}
@@ -1149,3 +1147,6 @@ export default function Draw() {
     </div>
   )
 }
+
+
+

@@ -7,7 +7,9 @@ import {
   MARKER_BY_VALUE,
   applyHomography,
   quadCenter,
+  quadRotationDeg,
   refineCorners,
+  smoothAngle,
   smoothPoint,
   solveHomography,
 } from './qrTracking'
@@ -37,6 +39,7 @@ export default function Draw() {
   const [focusedMarker, setFocusedMarker] = useState(null)
   const [motion, setMotion] = useState({ moving: false, speed: 0 })
   const [trailView, setTrailView] = useState([])
+  const [pose, setPose] = useState(null)
 
   const videoRef = useRef(null)
   const overlayRef = useRef(null)
@@ -110,6 +113,7 @@ export default function Draw() {
     setSamples(0)
     setMotion({ moving: false, speed: 0 })
     setTrailView([])
+    setPose(null)
     setStatus('idle')
   }, [clearOverlay])
 
@@ -196,8 +200,20 @@ export default function Draw() {
     if (!point) return
     const cx = point.x * sx
     const cy = point.y * sy
-    const arm = 16 * dpr
-    const gap = 5 * dpr
+    const arm = 18 * dpr
+    const gap = 6 * dpr
+
+    // Rotation direction line (shows object orientation).
+    if (typeof result.angle === 'number') {
+      const rad = (result.angle * Math.PI) / 180
+      const dirLen = 34 * dpr
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.95)'
+      ctx.lineWidth = 2.5 * dpr
+      ctx.beginPath()
+      ctx.moveTo(cx, cy)
+      ctx.lineTo(cx + Math.cos(rad) * dirLen, cy + Math.sin(rad) * dirLen)
+      ctx.stroke()
+    }
 
     ctx.strokeStyle = '#ffffff'
     ctx.lineWidth = 4 * dpr
@@ -212,19 +228,24 @@ export default function Draw() {
     ctx.lineTo(cx, cy + arm)
     ctx.stroke()
 
-    ctx.strokeStyle = '#22c55e'
-    ctx.lineWidth = 2 * dpr
+    ctx.strokeStyle = '#ef4444'
+    ctx.lineWidth = 1.8 * dpr
     ctx.stroke()
 
+    // Precise red dot at the tracked center.
     ctx.beginPath()
-    ctx.arc(cx, cy, 3 * dpr, 0, Math.PI * 2)
-    ctx.fillStyle = isCalibrated ? '#22c55e' : '#60a5fa'
+    ctx.arc(cx, cy, 4.5 * dpr, 0, Math.PI * 2)
+    ctx.fillStyle = '#ef4444'
     ctx.fill()
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 1.5 * dpr
+    ctx.stroke()
 
     const coords = isCalibrated && result.spacePoint
-      ? `2D (${result.spacePoint.x.toFixed(2)}, ${result.spacePoint.y.toFixed(2)})`
-      : `px (${point.x.toFixed(1)}, ${point.y.toFixed(1)})`
-    const label = `${shortLabel(result.value)} · ${coords}`
+      ? `X ${result.spacePoint.x.toFixed(2)}  Y ${result.spacePoint.y.toFixed(2)}`
+      : `X ${point.x.toFixed(1)}  Y ${point.y.toFixed(1)}`
+    const angleText = typeof result.angle === 'number' ? `  θ ${result.angle.toFixed(1)}°` : ''
+    const label = `${shortLabel(result.value)} · ${coords}${angleText}`
     const topLeft = corners.reduce((best, p) => (p.x + p.y < best.x + best.y ? p : best), corners[0])
     ctx.font = `600 ${12 * dpr}px Inter, system-ui, sans-serif`
     const textWidth = ctx.measureText(label).width
@@ -347,7 +368,9 @@ export default function Draw() {
           const key = marker ? marker.id : `OTHER:${result.value}`
           const previous = trackedRef.current.get(key)
           const smoothed = smoothPoint(previous?.point, point)
-          trackedRef.current.set(key, { point: smoothed, value: result.value, lastSeen: now })
+          const rawAngle = quadRotationDeg(corners)
+          const angle = smoothAngle(previous?.angle, rawAngle)
+          trackedRef.current.set(key, { point: smoothed, angle, value: result.value, lastSeen: now })
 
           const correspondences = []
           for (const [trackedKey, entry] of trackedRef.current) {
@@ -376,14 +399,25 @@ export default function Draw() {
             x: smoothed.x / video.videoWidth,
             y: smoothed.y / video.videoHeight,
           }
+          const spacePoint = activeCalibration
+            ? applyHomography(activeCalibration.matrix, normalized)
+            : normalized
           refinedResult = {
             value: result.value,
             corners,
             point: smoothed,
-            spacePoint: activeCalibration
-              ? applyHomography(activeCalibration.matrix, normalized)
-              : normalized,
+            angle,
+            spacePoint,
           }
+          setPose({
+            id: marker?.id ?? 'QR',
+            x: smoothed.x,
+            y: smoothed.y,
+            angle,
+            spaceX: spacePoint?.x ?? normalized.x,
+            spaceY: spacePoint?.y ?? normalized.y,
+            calibrated: Boolean(activeCalibration),
+          })
           recordDetection(result.value)
         }
       }
@@ -427,7 +461,10 @@ export default function Draw() {
 
       const items = publishTracking(now, Boolean(calibrationRef.current))
       drawOverlay(video, refinedResult, items, Boolean(calibrationRef.current), trailRef.current)
-      if (!refinedResult) setLiveCode('')
+      if (!refinedResult) {
+        setLiveCode('')
+        if (items.length === 0) setPose(null)
+      }
     } catch {
       // A single bad frame should not stop the scanner.
     } finally {
@@ -726,42 +763,42 @@ export default function Draw() {
                     key={item.key}
                     className={`space-point${item.key === primary?.key ? ' primary' : ''}`}
                     style={mapPoint(p)}
-                    title={`${item.id} (${p.x.toFixed(3)}, ${p.y.toFixed(3)})`}
+                    title={`${item.id} X ${p.x.toFixed(3)} Y ${p.y.toFixed(3)} θ ${pose?.angle?.toFixed(1) ?? 0}°`}
                   />
                 )
               })}
             </div>
 
             <div className="precision-readout">
-              {primary ? (
+              {pose ? (
                 <>
                   <div className="precision-title">
-                    <strong>Pinned: {primary.id}</strong>
-                    <span>{primary.isKnown ? 'Marker locked' : 'Unlisted QR'}</span>
+                    <strong>Pinned: {pose.id}</strong>
+                    <span>{pose.calibrated ? '2D calibrated' : 'Camera frame'}</span>
                   </div>
-                  <div className="precision-grid">
+                  <div className="precision-grid precision-grid-3">
                     <div>
-                      <span>Camera px</span>
-                      <code>
-                        {primary.point.x.toFixed(1)}, {primary.point.y.toFixed(1)}
-                      </code>
+                      <span>{pose.calibrated ? 'X (2D space)' : 'X (px)'}</span>
+                      <code>{(pose.calibrated ? pose.spaceX : pose.x).toFixed(2)}</code>
                     </div>
                     <div>
-                      <span>{isCalibrated ? '2D space (u, v)' : 'Frame (x, y)'}</span>
-                      <code>
-                        {primary.spacePoint.x.toFixed(3)}, {primary.spacePoint.y.toFixed(3)}
-                      </code>
+                      <span>{pose.calibrated ? 'Y (2D space)' : 'Y (px)'}</span>
+                      <code>{(pose.calibrated ? pose.spaceY : pose.y).toFixed(2)}</code>
+                    </div>
+                    <div>
+                      <span>Rotation (θ)</span>
+                      <code>{pose.angle.toFixed(2)}°</code>
                     </div>
                   </div>
                   <p className="precision-note">
-                    Sub-pixel corners from finder-edge line fits; center from quad diagonal
-                    intersection, temporally smoothed.
+                    <span className="red-dot-note" aria-hidden="true" /> Red dot = precise tracked center.
+                    X/Y and rotation update in real time (fixed camera, moving object).
                   </p>
                 </>
               ) : (
                 <p className="precision-note">
-                  Point your camera at a QR code to lock onto its exact center. Show four or more
-                  M1–M6 markers to calibrate the 2D space.
+                  Stick a QR on the object and point the fixed camera at it. The red dot will show
+                  its precise X, Y position and rotation angle.
                 </p>
               )}
             </div>

@@ -194,3 +194,25 @@ export function smoothPoint(previous, next, alpha = 0.45) {
     y: previous.y + (next.y - previous.y) * alpha,
   }
 }
+
+export function normalizeAngle(angle) {
+  let a = angle
+  while (a > 180) a -= 360
+  while (a < -180) a += 360
+  return a
+}
+
+export function smoothAngle(previous, next, alpha = 0.35) {
+  if (previous === null || previous === undefined) return next
+  // Handle wrap-around so 179 -> -179 doesn't spin the long way.
+  let delta = normalizeAngle(next - previous)
+  return normalizeAngle(previous + delta * alpha)
+}
+
+// Returns rotation of the QR in degrees, using the average of two opposite edges.
+export function quadRotationDeg(corners) {
+  if (!corners || corners.length !== 4) return 0
+  const dx = (corners[1].x - corners[0].x + corners[2].x - corners[3].x) / 2
+  const dy = (corners[1].y - corners[0].y + corners[2].y - corners[3].y) / 2
+  return normalizeAngle((Math.atan2(dy, dx) * 180) / Math.PI)
+}

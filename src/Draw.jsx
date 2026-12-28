@@ -15,7 +15,13 @@ import {
   solveHomography,
 } from './qrTracking'
 
-const SAMPLE_INTERVAL_MS = 50
+const DEFAULT_SETTINGS = {
+  scanFps: 20,
+  accuracy: 'high', // high | balanced | fast
+  smoothing: 0.45,
+  showTrail: true,
+  showLabels: true,
+}
 const TRACK_TIMEOUT_MS = 1500
 const TRAIL_LENGTH = 24
 
@@ -66,8 +72,15 @@ export default function Draw() {
   const [wall, setWall] = useState({ widthMm: 4000, heightMm: 2500 })
   const [refPoints, setRefPoints] = useState([])
   const [calibMode, setCalibMode] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS)
   const wallHRef = useRef(null)
   const wallRef = useRef(wall)
+  const settingsRef = useRef(settings)
+
+  useEffect(() => {
+    settingsRef.current = settings
+  }, [settings])
 
   useEffect(() => {
     wallRef.current = wall
@@ -252,23 +265,24 @@ export default function Draw() {
     ctx.lineWidth = 1.5 * dpr
     ctx.stroke()
 
-    const coords = isCalibrated && result.mmX != null
-      ? `X ${result.mmX.toFixed(1)}mm  Y ${result.mmY.toFixed(1)}mm`
-      : `X ${point.x.toFixed(1)}px  Y ${point.y.toFixed(1)}px`
-    const angleText = typeof result.angle === 'number' ? `  Î¸ ${result.angle.toFixed(1)}Â°` : ''
-    const label = `${shortLabel(result.value)} Â· ${coords}${angleText}`
-    const topLeft = corners.reduce((best, p) => (p.x + p.y < best.x + best.y ? p : best), corners[0])
-    ctx.font = `600 ${12 * dpr}px Inter, system-ui, sans-serif`
-    const textWidth = ctx.measureText(label).width
-    const boxX = Math.max(4 * dpr, Math.min(width - textWidth - 18 * dpr, topLeft.x))
-    const boxY = Math.max(4 * dpr, topLeft.y - 30 * dpr)
-
-    ctx.fillStyle = 'rgba(17, 17, 27, 0.86)'
-    ctx.beginPath()
-    ctx.roundRect(boxX, boxY, textWidth + 16 * dpr, 24 * dpr, 6 * dpr)
-    ctx.fill()
-    ctx.fillStyle = '#ffffff'
-    ctx.fillText(label, boxX + 8 * dpr, boxY + 16 * dpr)
+    if (settingsRef.current.showLabels) {
+      const coords = isCalibrated && result.mmX != null
+        ? `X ${result.mmX.toFixed(1)}mm  Y ${result.mmY.toFixed(1)}mm`
+        : `X ${point.x.toFixed(1)}px  Y ${point.y.toFixed(1)}px`;
+      const angleText = typeof result.angle === 'number' ? `  θ ${result.angle.toFixed(1)}°` : '';
+      const label = `${shortLabel(result.value)} · ${coords}${angleText}`;
+      const topLeft = corners.reduce((best, p) => (p.x + p.y < best.x + best.y ? p : best), corners[0]);
+      ctx.font = `600 ${12 * dpr}px Inter, system-ui, sans-serif`;
+      const textWidth = ctx.measureText(label).width;
+      const boxX = Math.max(4 * dpr, Math.min(width - textWidth - 18 * dpr, topLeft.x));
+      const boxY = Math.max(4 * dpr, topLeft.y - 30 * dpr);
+      ctx.fillStyle = 'rgba(17, 17, 27, 0.86)';
+      ctx.beginPath();
+      ctx.roundRect(boxX, boxY, textWidth + 16 * dpr, 24 * dpr, 6 * dpr);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(label, boxX + 8 * dpr, boxY + 16 * dpr);
+    }
 
     for (const item of trackedItems) {
       if (item.value === result.value || !item.point) continue
@@ -367,16 +381,18 @@ export default function Draw() {
 
       let refinedResult = null
       if (result?.corners?.length === 4) {
-        const corners = refineCorners(imageData, result.corners)
+        const s = settingsRef.current
+        const corners = s.accuracy === 'fast' ? result.corners : refineCorners(imageData, result.corners)
         const point = quadCenter(corners)
         if (point) {
           const now = Date.now()
           const marker = MARKER_BY_VALUE.get(result.value) ?? null
           const key = marker ? marker.id : `OTHER:${result.value}`
           const previous = trackedRef.current.get(key)
-          const smoothed = smoothPoint(previous?.point, point)
+          const alpha = s.accuracy === 'fast' ? 0.7 : (s.smoothing ?? 0.45)
+          const smoothed = s.accuracy === 'fast' ? point : smoothPoint(previous?.point, point, alpha)
           const rawAngle = quadRotationDeg(corners)
-          const angle = smoothAngle(previous?.angle, rawAngle)
+          const angle = s.accuracy === 'fast' ? rawAngle : smoothAngle(previous?.angle, rawAngle, Math.max(0.2, alpha - 0.1))
           trackedRef.current.set(key, { point: smoothed, angle, value: result.value, lastSeen: now })
 
           // If wall calibration (4 reference points) exists, use it.
@@ -504,7 +520,7 @@ export default function Draw() {
       }
 
       const items = publishTracking(now, Boolean(calibrationRef.current))
-      drawOverlay(video, refinedResult, items, Boolean(calibrationRef.current), trailRef.current)
+      drawOverlay(video, refinedResult, items, Boolean(calibrationRef.current), settingsRef.current.showTrail ? trailRef.current : [])
       if (!refinedResult) {
         setLiveCode('')
         if (items.length === 0) setPose(null)
@@ -578,7 +594,8 @@ export default function Draw() {
 
       const loop = async (time) => {
         if (!scanningRef.current) return
-        if (time - lastSampleRef.current >= SAMPLE_INTERVAL_MS) {
+        const interval = 1000 / (settingsRef.current.scanFps || 20)
+        if (time - lastSampleRef.current >= interval) {
           lastSampleRef.current = time
           await scanSample()
         }
@@ -732,6 +749,9 @@ export default function Draw() {
               disabled={!isActive}
             >
               Stop
+            </button>
+            <button type="button" className="btn btn-secondary btn-lg settings-btn" onClick={() => setSettingsOpen(true)} aria-label="Open settings" title="Settings">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1 1 0 0 0 .2 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1 1 0 0 0-1.8.2 1 1 0 0 0-.2.6V21a2 2 0 0 1-4 0v-.1a1 1 0 0 0-1.8-.2 1 1 0 0 0-1.8.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1 1 0 0 0-.2-1.8 1 1 0 0 0-.6-.2H3a2 2 0 0 1 0-4h.1a1 1 0 0 0 .2-1.8 1 1 0 0 0-.2-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1 1 0 0 0 1.8-.2 1 1 0 0 0 .2-.6V3a2 2 0 0 1 4 0v.1a1 1 0 0 0 1.8.2 1 1 0 0 0 1.8-.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1 1 0 0 0 .2 1.8 1 1 0 0 0 .6.2H21a2 2 0 0 1 0 4h-.1a1 1 0 0 0-.2 1.8Z"/></svg>
             </button>
           </div>
         </div>
@@ -1119,6 +1139,59 @@ export default function Draw() {
           </div>
         </section>
 
+        {settingsOpen && (
+          <div className="marker-modal" role="dialog" aria-modal="true" aria-label="Settings">
+            <button type="button" className="marker-modal-backdrop" aria-label="Close" onClick={() => setSettingsOpen(false)} />
+            <div className="settings-card">
+              <div className="marker-modal-head">
+                <strong>Settings</strong>
+                <button type="button" className="btn btn-secondary" onClick={() => setSettingsOpen(false)}>Close</button>
+              </div>
+
+              <label className="setting-row">
+                <span>Scan speed (samples/sec)</span>
+                <div className="setting-control">
+                  <input type="range" min="5" max="30" step="1" value={settings.scanFps}
+                    onChange={(e) => setSettings((s) => ({ ...s, scanFps: Number(e.target.value) }))} />
+                  <strong>{settings.scanFps} fps</strong>
+                </div>
+              </label>
+
+              <label className="setting-row">
+                <span>Accuracy</span>
+                <select value={settings.accuracy} onChange={(e) => setSettings((s) => ({ ...s, accuracy: e.target.value }))}>
+                  <option value="high">High (sub-pixel + smoothing)</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="fast">Fast (less smoothing)</option>
+                </select>
+              </label>
+
+              <label className="setting-row">
+                <span>Smoothing</span>
+                <div className="setting-control">
+                  <input type="range" min="0" max="0.8" step="0.05" value={settings.smoothing}
+                    onChange={(e) => setSettings((s) => ({ ...s, smoothing: Number(e.target.value) }))} />
+                  <strong>{settings.smoothing.toFixed(2)}</strong>
+                </div>
+              </label>
+
+              <label className="setting-row setting-toggle">
+                <span>Show trail</span>
+                <input type="checkbox" checked={settings.showTrail}
+                  onChange={(e) => setSettings((s) => ({ ...s, showTrail: e.target.checked }))} />
+              </label>
+
+              <label className="setting-row setting-toggle">
+                <span>Show labels on video</span>
+                <input type="checkbox" checked={settings.showLabels}
+                  onChange={(e) => setSettings((s) => ({ ...s, showLabels: e.target.checked }))} />
+              </label>
+
+              <p className="settings-note">Higher fps = faster tracking but more CPU. High accuracy uses sub-pixel corner refinement for precise X/Y/rotation.</p>
+            </div>
+          </div>
+        )}
+
         {focusedMarker && qrImages[focusedMarker] && (
           <div className="marker-modal" role="dialog" aria-modal="true" aria-label={`Marker ${focusedMarker}`}>
             <button
@@ -1147,6 +1220,7 @@ export default function Draw() {
     </div>
   )
 }
+
 
 
 

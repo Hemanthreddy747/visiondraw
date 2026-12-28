@@ -627,9 +627,8 @@ export default function Draw() {
             <p className="section-label">Draw · moving object tracking</p>
             <h1 className="draw-title">Track a moving object with a QR marker</h1>
             <p className="draw-subtitle">
-              Stick a small QR marker (1–6) onto an object, start the camera, and follow its exact
-              position in real time. Sub-pixel corner refinement + smoothing tracks the center point,
-              and M1–M6 can calibrate a 2D space.
+              Stick a small QR marker (1, 2, or 3) onto an object, start the camera, and follow its
+              exact X, Y position and rotation in real time. The red dot shows the precise center.
             </p>
           </div>
           <div className="draw-actions">
@@ -852,60 +851,93 @@ export default function Draw() {
         <section className="marker-sheet" aria-labelledby="marker-sheet-title">
           <div className="marker-sheet-head">
             <div>
-              <p className="section-label">Suggested markers &amp; arrangement</p>
-              <h2 id="marker-sheet-title">Place these 6 QR codes in a 3 × 2 grid</h2>
+              <p className="section-label">Minimal markers</p>
+              <h2 id="marker-sheet-title">3 tiny QR codes (1, 2, 3)</h2>
               <p>
-                Each code holds just one digit (1–6) — the smallest Version 1 QR (21 × 21 modules),
-                so it stays readable even when printed very small and stuck on a moving object.
-                Use high error correction, pure black on white, and keep the white quiet zone. For
-                2D calibration, place M1–M6 at the corners/midpoints of your area.
+                Each QR contains just one character — the smallest possible code (21 × 21). Print
+                small, keep the white border, and stick one on the object you want to track.
               </p>
             </div>
             <button type="button" className="btn btn-secondary" onClick={() => window.print()}>
-              Print marker sheet
+              Print
             </button>
           </div>
 
-          <div className="marker-grid">
-            {MARKERS.map((marker) => (
-              <div className="marker-card" key={marker.id}>
-                <div className="marker-card-top">
-                  <strong>{marker.id}</strong>
-                  <span>
-                    u {marker.u.toFixed(1)} · v {marker.v.toFixed(1)}
-                  </span>
-                </div>
-                {qrImages[marker.id] ? (
-                  <button
-                    type="button"
-                    className="marker-zoom"
-                    onClick={() => setFocusedMarker(marker.id)}
-                    aria-label={`Enlarge ${marker.id}`}
-                  >
-                    <img
-                      src={qrImages[marker.id]}
-                      alt={`QR code ${marker.id}`}
-                      width="260"
-                      height="260"
-                    />
-                  </button>
-                ) : (
-                  <div className="marker-placeholder" />
-                )}
-                <div className="marker-card-foot">
-                  <code>{marker.value}</code>
-                  {qrImages[marker.id] && (
-                    <a
-                      className="btn btn-secondary"
-                      href={qrImages[marker.id]}
-                      download={`VisionDraw-${marker.id}.png`}
+          <div className="marker-simple-layout">
+            <div className="marker-grid marker-grid-3">
+              {MARKERS.map((marker) => (
+                <div className="marker-card marker-card-minimal" key={marker.id}>
+                  <div className="marker-card-top">
+                    <strong>{marker.id}</strong>
+                    <span>code: {marker.value}</span>
+                  </div>
+                  {qrImages[marker.id] ? (
+                    <button
+                      type="button"
+                      className="marker-zoom"
+                      onClick={() => setFocusedMarker(marker.id)}
+                      aria-label={`Enlarge ${marker.id}`}
                     >
-                      Save
-                    </a>
+                      <img
+                        src={qrImages[marker.id]}
+                        alt={`QR code ${marker.value}`}
+                        width="220"
+                        height="220"
+                      />
+                    </button>
+                  ) : (
+                    <div className="marker-placeholder" />
                   )}
+                  <div className="marker-card-foot">
+                    <code>{marker.value}</code>
+                    {qrImages[marker.id] && (
+                      <a
+                        className="btn btn-secondary"
+                        href={qrImages[marker.id]}
+                        download={`QR-${marker.value}.png`}
+                      >
+                        Save
+                      </a>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
+
+            <div className="object-demo" aria-label="Example: QR sticker on an object">
+              <p className="object-demo-label">Stick on object</p>
+              <svg viewBox="0 0 260 220" className="object-demo-svg" role="img" aria-label="Box with QR code sticker">
+                <defs>
+                  <linearGradient id="boxTop" x1="0" y1="0" x2="1" y2="1">
+                    <stop stopColor="#f3f4f6" />
+                    <stop offset="1" stopColor="#d1d5db" />
+                  </linearGradient>
+                  <linearGradient id="boxSide" x1="0" y1="0" x2="0" y2="1">
+                    <stop stopColor="#e5e7eb" />
+                    <stop offset="1" stopColor="#9ca3af" />
+                  </linearGradient>
+                </defs>
+                {/* object (box) */}
+                <polygon points="130,40 230,85 130,130 30,85" fill="url(#boxTop)" stroke="#9ca3af" />
+                <polygon points="30,85 130,130 130,210 30,165" fill="url(#boxSide)" stroke="#9ca3af" />
+                <polygon points="130,130 230,85 230,165 130,210" fill="#cbd5e1" stroke="#9ca3af" />
+                {/* QR sticker on front face */}
+                <g transform="translate(148,126) skewY(-24) scale(0.72,0.86)">
+                  <rect x="0" y="0" width="70" height="70" rx="3" fill="#ffffff" stroke="#e5e7eb" />
+                  {qrImages.M1 && <image href={qrImages.M1} x="5" y="5" width="60" height="60" />}
+                </g>
+                {/* arrow + label */}
+                <path d="M210 150 C235 145, 242 130, 236 118" fill="none" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" />
+                <polygon points="236,118 230,126 242,126" fill="#ef4444" />
+                <text x="196" y="168" fontSize="12" fill="#ef4444" fontFamily="Inter, system-ui, sans-serif" fontWeight="700">QR sticker</text>
+                <text x="196" y="182" fontSize="10" fill="#6b7280" fontFamily="Inter, system-ui, sans-serif">code "1"</text>
+                {/* motion hint */}
+                <path d="M45 60 L85 60" fill="none" stroke="#22c55e" strokeWidth="2" strokeDasharray="4 3" />
+                <polygon points="85,60 78,56 78,64" fill="#22c55e" />
+                <text x="40" y="52" fontSize="10" fill="#16a34a" fontFamily="Inter, system-ui, sans-serif" fontWeight="600">moves</text>
+              </svg>
+              <p className="object-demo-note">Camera tracks the red dot (X, Y, rotation).</p>
+            </div>
           </div>
         </section>
 

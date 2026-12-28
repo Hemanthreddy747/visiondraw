@@ -1,12 +1,9 @@
 // Minimal 1-character QR payloads -> Version 1 (21x21) codes, fastest to scan.
-// Markers define a 3 x 2 grid in a normalized 2D space (u, v in [0, 1]).
+// 3 markers are enough for simple object tracking (use 1 on the object).
 export const MARKERS = [
   { id: 'M1', value: '1', u: 0, v: 0, row: 1, col: 1 },
-  { id: 'M2', value: '2', u: 0.5, v: 0, row: 1, col: 2 },
-  { id: 'M3', value: '3', u: 1, v: 0, row: 1, col: 3 },
-  { id: 'M4', value: '4', u: 0, v: 1, row: 2, col: 1 },
-  { id: 'M5', value: '5', u: 0.5, v: 1, row: 2, col: 2 },
-  { id: 'M6', value: '6', u: 1, v: 1, row: 2, col: 3 },
+  { id: 'M2', value: '2', u: 1, v: 0, row: 1, col: 2 },
+  { id: 'M3', value: '3', u: 0.5, v: 1, row: 2, col: 1 },
 ]
 
 export const MARKER_BY_VALUE = new Map(MARKERS.map((marker) => [marker.value, marker]))

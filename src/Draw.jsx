@@ -349,24 +349,64 @@ export default function Draw() {
         if (!arucoRef.current) arucoRef.current = new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12' })
         const markers = arucoRef.current.detect(imageData)
         if (markers && markers.length > 0) {
-          const m = markers[0]
-          if (m.corners && m.corners.length === 4) {
+          const valid = markers.filter((m) => {
+            if (!m.corners || m.corners.length !== 4) return false
+            // Accept only known marker IDs to avoid false positives.
+            if (!MARKER_BY_TAG_ID.has(m.id)) return false
+            const c = m.corners
+            const sides = [0, 1, 2, 3].map((i) => Math.hypot(c[(i + 1) % 4].x - c[i].x, c[(i + 1) % 4].y - c[i].y))
+            const perim = sides[0] + sides[1] + sides[2] + sides[3]
+            const area = Math.abs(
+              (c[0].x * c[1].y - c[1].x * c[0].y) +
+              (c[1].x * c[2].y - c[2].x * c[1].y) +
+              (c[2].x * c[3].y - c[3].x * c[2].y) +
+              (c[3].x * c[0].y - c[0].x * c[3].y)
+            ) / 2
+            if (perim < 40 || area < 120) return false
+            const minSide = Math.min(...sides)
+            const maxSide = Math.max(...sides)
+            if (maxSide > minSide * 3.5) return false
+            // Convexity check.
+            let sign = 0
+            for (let i = 0; i < 4; i++) {
+              const a = c[i], b = c[(i + 1) % 4], d = c[(i + 2) % 4]
+              const cross = (b.x - a.x) * (d.y - b.y) - (b.y - a.y) * (d.x - b.x)
+              if (cross !== 0) { const sgn = cross > 0 ? 1 : -1; if (sign === 0) sign = sgn; else if (sign !== sgn) return false }
+            }
+            return true
+          })
+
+          if (valid.length > 0) {
+            let m = valid[0]
+            // Prefer nearest to last tracked point to reduce jumps.
+            if (valid.length > 1 && trackedRef.current.size > 0) {
+              let last = null
+              for (const e of trackedRef.current.values()) if (!last || e.lastSeen > last.lastSeen) last = e
+              if (last?.point) {
+                m = valid
+                  .map((v) => ({
+                    v,
+                    cx: (v.corners[0].x + v.corners[1].x + v.corners[2].x + v.corners[3].x) / 4,
+                    cy: (v.corners[0].y + v.corners[1].y + v.corners[2].y + v.corners[3].y) / 4,
+                  }))
+                  .sort((a, b) => Math.hypot(a.cx - last.point.x, a.cy - last.point.y) - Math.hypot(b.cx - last.point.x, b.cy - last.point.y))[0].v
+              }
+            }
             const corners = m.corners.map((c) => ({ x: c.x, y: c.y }))
             const marker = MARKER_BY_TAG_ID.get(m.id)
-            result = { value: marker?.value ?? `ARUCO_MIP_36h12:${m.id}`, corners, tagId: m.id }
+            result = { value: marker.value, corners, tagId: m.id }
           }
         }
       } catch {
-        // fall through to QR
+        // no detection
       }
 
-      // QR fallbacks
+      // QR fallback only for known marker values (disabled when using ArUco-only IDs).
       if (!result && detectorRef.current) {
         try {
           const codes = await detectorRef.current.detect(canvas)
-          if (codes?.length) {
-            result = { value: codes[0].rawValue, corners: codes[0].cornerPoints }
-          }
+          const code = codes?.find((c) => MARKER_BY_VALUE.has(c.rawValue))
+          if (code) result = { value: code.rawValue, corners: code.cornerPoints }
         } catch {
           detectorRef.current = null
         }
@@ -374,7 +414,7 @@ export default function Draw() {
 
       if (!result) {
         const decoded = jsQR(imageData.data, imageData.width, imageData.height)
-        if (decoded) {
+        if (decoded && MARKER_BY_VALUE.has(decoded.data)) {
           result = { value: decoded.data, corners: decoded.location?.cornerPoints }
         }
       }

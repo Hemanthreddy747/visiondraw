@@ -1,0 +1,902 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import jsQR from 'jsqr'
+import QRCode from 'qrcode'
+import { navigate } from './router'
+import {
+  MARKERS,
+  MARKER_BY_VALUE,
+  applyHomography,
+  quadCenter,
+  refineCorners,
+  smoothPoint,
+  solveHomography,
+} from './qrTracking'
+
+const SAMPLE_INTERVAL_MS = 80
+const TRACK_TIMEOUT_MS = 1500
+const TRAIL_LENGTH = 24
+
+function formatTime(date) {
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+function shortLabel(value) {
+  return MARKER_BY_VALUE.get(value)?.id ?? value.slice(0, 14)
+}
+
+export default function Draw() {
+  const [status, setStatus] = useState('idle')
+  const [error, setError] = useState('')
+  const [samples, setSamples] = useState(0)
+  const [detections, setDetections] = useState([])
+  const [liveCode, setLiveCode] = useState('')
+  const [copiedId, setCopiedId] = useState(null)
+  const [tracked, setTracked] = useState([])
+  const [calibration, setCalibration] = useState(null)
+  const [qrImages, setQrImages] = useState({})
+  const [focusedMarker, setFocusedMarker] = useState(null)
+  const [motion, setMotion] = useState({ moving: false, speed: 0 })
+  const [trailView, setTrailView] = useState([])
+
+  const videoRef = useRef(null)
+  const overlayRef = useRef(null)
+  const sampleCanvasRef = useRef(null)
+  const streamRef = useRef(null)
+  const timerRef = useRef(null)
+  const detectorRef = useRef(null)
+  const scanningRef = useRef(false)
+  const inFlightRef = useRef(false)
+  const lastCodeRef = useRef({ value: '', at: 0 })
+  const trackedRef = useRef(new Map())
+  const calibrationRef = useRef(null)
+  const rafRef = useRef(null)
+  const lastSampleRef = useRef(0)
+  const trailRef = useRef([])
+
+  useEffect(() => {
+    let cancelled = false
+    Promise.all(
+      MARKERS.map(async (marker) => [
+        marker.id,
+        await QRCode.toDataURL(marker.value, {
+          width: 420,
+          margin: 4,
+          errorCorrectionLevel: 'H',
+          color: { dark: '#000000', light: '#ffffff' },
+        }),
+      ]),
+    )
+      .then((entries) => {
+        if (!cancelled) setQrImages(Object.fromEntries(entries))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const clearOverlay = useCallback(() => {
+    const overlay = overlayRef.current
+    if (!overlay) return
+    const ctx = overlay.getContext('2d')
+    ctx.clearRect(0, 0, overlay.width, overlay.height)
+  }, [])
+
+  const stopCamera = useCallback(() => {
+    scanningRef.current = false
+    inFlightRef.current = false
+    if (timerRef.current) {
+      clearInterval(timerRef.current)
+      timerRef.current = null
+    }
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop())
+      streamRef.current = null
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null
+    }
+    clearOverlay()
+    trackedRef.current.clear()
+    trailRef.current = []
+    calibrationRef.current = null
+    setCalibration(null)
+    setTracked([])
+    setLiveCode('')
+    setSamples(0)
+    setMotion({ moving: false, speed: 0 })
+    setTrailView([])
+    setStatus('idle')
+  }, [clearOverlay])
+
+  useEffect(() => () => stopCamera(), [stopCamera])
+
+  const recordDetection = useCallback((value) => {
+    const now = Date.now()
+    const last = lastCodeRef.current
+    if (last.value === value && now - last.at < 3000) return
+    lastCodeRef.current = { value, at: now }
+    setLiveCode(value)
+    setDetections((prev) => [
+      {
+        id: `${now}-${Math.random().toString(36).slice(2, 7)}`,
+        value,
+        time: formatTime(new Date()),
+      },
+      ...prev,
+    ].slice(0, 12))
+  }, [])
+
+  const drawOverlay = useCallback((video, result, trackedItems, isCalibrated, trail) => {
+    const overlay = overlayRef.current
+    if (!overlay) return
+
+    const rect = video.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const dpr = window.devicePixelRatio || 1
+    const width = Math.round(rect.width * dpr)
+    const height = Math.round(rect.height * dpr)
+    if (overlay.width !== width || overlay.height !== height) {
+      overlay.width = width
+      overlay.height = height
+    }
+    overlay.style.width = `${rect.width}px`
+    overlay.style.height = `${rect.height}px`
+
+    const ctx = overlay.getContext('2d')
+    ctx.clearRect(0, 0, width, height)
+
+    const sx = width / (video.videoWidth || 1)
+    const sy = height / (video.videoHeight || 1)
+
+    // Motion trail shows where the object moved.
+    if (trail && trail.length > 1) {
+      ctx.beginPath()
+      trail.forEach((p, index) => {
+        const x = p.x * sx
+        const y = p.y * sy
+        if (index === 0) ctx.moveTo(x, y)
+        else ctx.lineTo(x, y)
+      })
+      ctx.strokeStyle = 'rgba(34, 197, 94, 0.9)'
+      ctx.lineWidth = 3 * dpr
+      ctx.lineJoin = 'round'
+      ctx.lineCap = 'round'
+      ctx.stroke()
+
+      trail.forEach((p, index) => {
+        const alpha = 0.15 + (0.75 * index) / Math.max(1, trail.length - 1)
+        ctx.beginPath()
+        ctx.arc(p.x * sx, p.y * sy, (2.2 + index * 0.08) * dpr, 0, Math.PI * 2)
+        ctx.fillStyle = `rgba(34, 197, 94, ${alpha.toFixed(2)})`
+        ctx.fill()
+      })
+    }
+
+    if (!result?.corners?.length) return
+    const corners = result.corners.map((p) => ({ x: p.x * sx, y: p.y * sy }))
+
+    ctx.beginPath()
+    corners.forEach((p, index) => {
+      if (index === 0) ctx.moveTo(p.x, p.y)
+      else ctx.lineTo(p.x, p.y)
+    })
+    ctx.closePath()
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.14)'
+    ctx.fill()
+    ctx.strokeStyle = '#22c55e'
+    ctx.lineWidth = 2 * dpr
+    ctx.stroke()
+
+    const point = result.point
+    if (!point) return
+    const cx = point.x * sx
+    const cy = point.y * sy
+    const arm = 16 * dpr
+    const gap = 5 * dpr
+
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 4 * dpr
+    ctx.beginPath()
+    ctx.moveTo(cx - arm, cy)
+    ctx.lineTo(cx - gap, cy)
+    ctx.moveTo(cx + gap, cy)
+    ctx.lineTo(cx + arm, cy)
+    ctx.moveTo(cx, cy - arm)
+    ctx.lineTo(cx, cy - gap)
+    ctx.moveTo(cx, cy + gap)
+    ctx.lineTo(cx, cy + arm)
+    ctx.stroke()
+
+    ctx.strokeStyle = '#22c55e'
+    ctx.lineWidth = 2 * dpr
+    ctx.stroke()
+
+    ctx.beginPath()
+    ctx.arc(cx, cy, 3 * dpr, 0, Math.PI * 2)
+    ctx.fillStyle = isCalibrated ? '#22c55e' : '#60a5fa'
+    ctx.fill()
+
+    const coords = isCalibrated && result.spacePoint
+      ? `2D (${result.spacePoint.x.toFixed(2)}, ${result.spacePoint.y.toFixed(2)})`
+      : `px (${point.x.toFixed(1)}, ${point.y.toFixed(1)})`
+    const label = `${shortLabel(result.value)} · ${coords}`
+    const topLeft = corners.reduce((best, p) => (p.x + p.y < best.x + best.y ? p : best), corners[0])
+    ctx.font = `600 ${12 * dpr}px Inter, system-ui, sans-serif`
+    const textWidth = ctx.measureText(label).width
+    const boxX = Math.max(4 * dpr, Math.min(width - textWidth - 18 * dpr, topLeft.x))
+    const boxY = Math.max(4 * dpr, topLeft.y - 30 * dpr)
+
+    ctx.fillStyle = 'rgba(17, 17, 27, 0.86)'
+    ctx.beginPath()
+    ctx.roundRect(boxX, boxY, textWidth + 16 * dpr, 24 * dpr, 6 * dpr)
+    ctx.fill()
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(label, boxX + 8 * dpr, boxY + 16 * dpr)
+
+    for (const item of trackedItems) {
+      if (item.value === result.value || !item.point) continue
+      const ox = item.point.x * sx
+      const oy = item.point.y * sy
+      ctx.beginPath()
+      ctx.arc(ox, oy, 6 * dpr, 0, Math.PI * 2)
+      ctx.strokeStyle = 'rgba(96, 165, 250, 0.95)'
+      ctx.lineWidth = 2 * dpr
+      ctx.stroke()
+    }
+  }, [])
+
+  const publishTracking = useCallback((now, isCalibrated) => {
+    const trackedMap = trackedRef.current
+    for (const [key, entry] of trackedMap) {
+      if (now - entry.lastSeen > TRACK_TIMEOUT_MS) trackedMap.delete(key)
+    }
+
+    const items = [...trackedMap.entries()].map(([key, entry]) => {
+      const marker = MARKERS.find((m) => m.id === key) ?? null
+      const nx = entry.point.x / (videoRef.current?.videoWidth || 1)
+      const ny = entry.point.y / (videoRef.current?.videoHeight || 1)
+      const spacePoint =
+        isCalibrated && calibrationRef.current
+          ? applyHomography(calibrationRef.current.matrix, { x: nx, y: ny })
+          : { x: nx, y: ny }
+      return {
+        key,
+        id: marker?.id ?? 'QR',
+        value: entry.value,
+        point: entry.point,
+        normalized: { x: nx, y: ny },
+        spacePoint,
+        isKnown: Boolean(marker),
+        ideal: marker ? { x: marker.u, y: marker.v } : null,
+      }
+    })
+    setTracked(items)
+    return items
+  }, [])
+
+  const scanSample = useCallback(async () => {
+    if (!scanningRef.current || inFlightRef.current) return
+    const video = videoRef.current
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return
+
+    inFlightRef.current = true
+    try {
+      setSamples((count) => count + 1)
+
+      if (!sampleCanvasRef.current) sampleCanvasRef.current = document.createElement('canvas')
+      const canvas = sampleCanvasRef.current
+      canvas.width = video.videoWidth
+      canvas.height = video.videoHeight
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+
+      let result = null
+
+      if (detectorRef.current) {
+        try {
+          const codes = await detectorRef.current.detect(canvas)
+          if (codes?.length) {
+            result = { value: codes[0].rawValue, corners: codes[0].cornerPoints }
+          }
+        } catch {
+          detectorRef.current = null
+        }
+      }
+
+      if (!result) {
+        const decoded = jsQR(imageData.data, imageData.width, imageData.height)
+        if (decoded) {
+          result = { value: decoded.data, corners: decoded.location?.cornerPoints }
+        }
+      }
+
+      // ROI fallback: when the QR is small/moving, scan around last known position.
+      if (!result && trackedRef.current.size > 0) {
+        let last = null
+        for (const entry of trackedRef.current.values()) {
+          if (!last || entry.lastSeen > last.lastSeen) last = entry
+        }
+        if (last?.point) {
+          const size = Math.round(Math.max(video.videoWidth, video.videoHeight) * 0.45)
+          const sx0 = Math.max(0, Math.min(video.videoWidth - size, Math.round(last.point.x - size / 2)))
+          const sy0 = Math.max(0, Math.min(video.videoHeight - size, Math.round(last.point.y - size / 2)))
+          const roi = ctx.getImageData(sx0, sy0, size, size)
+          const decodedRoi = jsQR(roi.data, roi.width, roi.height)
+          if (decodedRoi?.location?.cornerPoints) {
+            result = {
+              value: decodedRoi.data,
+              corners: decodedRoi.location.cornerPoints.map((p) => ({ x: p.x + sx0, y: p.y + sy0 })),
+            }
+          }
+        }
+      }
+
+      let refinedResult = null
+      if (result?.corners?.length === 4) {
+        const corners = refineCorners(imageData, result.corners)
+        const point = quadCenter(corners)
+        if (point) {
+          const now = Date.now()
+          const marker = MARKER_BY_VALUE.get(result.value) ?? null
+          const key = marker ? marker.id : `OTHER:${result.value}`
+          const previous = trackedRef.current.get(key)
+          const smoothed = smoothPoint(previous?.point, point)
+          trackedRef.current.set(key, { point: smoothed, value: result.value, lastSeen: now })
+
+          const correspondences = []
+          for (const [trackedKey, entry] of trackedRef.current) {
+            const known = MARKERS.find((m) => m.id === trackedKey)
+            if (known && now - entry.lastSeen <= TRACK_TIMEOUT_MS) {
+              correspondences.push({
+                x: entry.point.x / video.videoWidth,
+                y: entry.point.y / video.videoHeight,
+                u: known.u,
+                v: known.v,
+              })
+            }
+          }
+          if (correspondences.length >= 4) {
+            calibrationRef.current = solveHomography(correspondences) ?? calibrationRef.current
+          }
+
+          const activeCalibration = calibrationRef.current
+          setCalibration(
+            activeCalibration
+              ? { calibrated: true, error: activeCalibration.error, points: correspondences.length }
+              : { calibrated: false, error: 0, points: correspondences.length },
+          )
+
+          const normalized = {
+            x: smoothed.x / video.videoWidth,
+            y: smoothed.y / video.videoHeight,
+          }
+          refinedResult = {
+            value: result.value,
+            corners,
+            point: smoothed,
+            spacePoint: activeCalibration
+              ? applyHomography(activeCalibration.matrix, normalized)
+              : normalized,
+          }
+          recordDetection(result.value)
+        }
+      }
+
+      const now = Date.now()
+      if (refinedResult?.point) {
+        const trail = trailRef.current
+        const last = trail[trail.length - 1]
+        // Record trail point when it moved enough (keeps trail clean when still).
+        if (!last || Math.hypot(refinedResult.point.x - last.x, refinedResult.point.y - last.y) > 2) {
+          trail.push({ x: refinedResult.point.x, y: refinedResult.point.y, t: now })
+          if (trail.length > TRAIL_LENGTH) trail.shift()
+        } else {
+          last.t = now
+        }
+
+        // Estimate movement speed from recent trail (pixels/sec in camera space).
+        if (trail.length >= 2) {
+          const a = trail[Math.max(0, trail.length - 6)]
+          const b = trail[trail.length - 1]
+          const dt = Math.max(1, b.t - a.t) / 1000
+          const dist = Math.hypot(b.x - a.x, b.y - a.y)
+          const speed = dist / dt
+          setMotion({ moving: speed > 18, speed })
+        }
+        const activeCalibration = calibrationRef.current
+        setTrailView(
+          trail.map((p) => {
+            const nx = p.x / video.videoWidth
+            const ny = p.y / video.videoHeight
+            return activeCalibration ? applyHomography(activeCalibration.matrix, { x: nx, y: ny }) : { x: nx, y: ny }
+          }).filter(Boolean),
+        )
+      } else if (trailRef.current.length && now - trailRef.current[trailRef.current.length - 1].t > TRACK_TIMEOUT_MS) {
+        trailRef.current = []
+        setTrailView([])
+        setMotion({ moving: false, speed: 0 })
+      } else if (!refinedResult) {
+        setMotion((m) => (m.moving || m.speed ? { moving: false, speed: 0 } : m))
+      }
+
+      const items = publishTracking(now, Boolean(calibrationRef.current))
+      drawOverlay(video, refinedResult, items, Boolean(calibrationRef.current), trailRef.current)
+      if (!refinedResult) setLiveCode('')
+    } catch {
+      // A single bad frame should not stop the scanner.
+    } finally {
+      inFlightRef.current = false
+    }
+  }, [drawOverlay, publishTracking, recordDetection])
+
+  const startCamera = useCallback(async () => {
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      const origin = window.location.origin
+      setError(
+        `Camera access needs a secure context (HTTPS or localhost). You are on "${origin}". Open http://localhost:5173/draw on this computer, or use HTTPS for network/LAN access.`,
+      )
+      setStatus('error')
+      return
+    }
+
+    setError('')
+    setCalibration(null)
+    calibrationRef.current = null
+    setStatus('starting')
+
+    try {
+      if ('BarcodeDetector' in window) {
+        try {
+          const formats = await window.BarcodeDetector.getSupportedFormats()
+          if (formats.includes('qr_code')) {
+            detectorRef.current = new window.BarcodeDetector({ formats: ['qr_code'] })
+          }
+        } catch {
+          detectorRef.current = null
+        }
+      }
+
+      let stream
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
+          audio: false,
+        })
+      } catch (err) {
+        if (err.name !== 'OverconstrainedError' && err.name !== 'NotFoundError') throw err
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+      }
+
+      streamRef.current = stream
+      const video = videoRef.current
+      video.srcObject = stream
+      await video.play()
+
+      stream.getVideoTracks().forEach((track) => {
+        track.addEventListener('ended', stopCamera, { once: true })
+      })
+
+      lastCodeRef.current = { value: '', at: 0 }
+      trackedRef.current.clear()
+      trailRef.current = []
+      lastSampleRef.current = 0
+      scanningRef.current = true
+      setStatus('scanning')
+
+      const loop = async (time) => {
+        if (!scanningRef.current) return
+        if (time - lastSampleRef.current >= SAMPLE_INTERVAL_MS) {
+          lastSampleRef.current = time
+          await scanSample()
+        }
+        if (scanningRef.current) rafRef.current = requestAnimationFrame(loop)
+      }
+      rafRef.current = requestAnimationFrame(loop)
+    } catch (err) {
+      stopCamera()
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        setError('Camera permission was denied. Allow camera access in your browser settings and try again.')
+      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        setError('No camera was found on this device.')
+      } else {
+        setError('Could not start the camera. Please try again.')
+      }
+      setStatus('error')
+    }
+  }, [scanSample, stopCamera])
+
+  const copyValue = async (item) => {
+    try {
+      await navigator.clipboard.writeText(item.value)
+      setCopiedId(item.id)
+      setTimeout(() => setCopiedId(null), 1800)
+    } catch {
+      // Clipboard may be blocked in some contexts.
+    }
+  }
+
+  const resetCalibration = () => {
+    calibrationRef.current = null
+    setCalibration(null)
+  }
+
+  const isActive = status === 'scanning' || status === 'starting'
+  const primary = tracked.find((item) => item.isKnown) ?? tracked[0] ?? null
+  const isCalibrated = Boolean(calibration?.calibrated)
+
+  const mapPoint = (point) => ({
+    left: `${Math.max(2, Math.min(98, point.x * 100))}%`,
+    top: `${Math.max(3, Math.min(97, point.y * 100))}%`,
+  })
+
+  return (
+    <div className="draw-page">
+      <header className="header">
+        <div className="container">
+          <nav className="nav" aria-label="Main navigation">
+            <a
+              className="brand"
+              href="#/"
+              onClick={(event) => {
+                event.preventDefault()
+                navigate('/')
+              }}
+            >
+              <span className="brand-mark" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                  <path
+                    d="M6 17.5C8 10.5 11.5 6.5 19 4.5C16.8 12.5 13.2 16.5 6 17.5Z"
+                    fill="white"
+                  />
+                  <circle cx="17" cy="6.5" r="1.8" fill="white" />
+                </svg>
+              </span>
+              VisionDraw
+            </a>
+            <div className="nav-links">
+              <a href="#/" onClick={(event) => { event.preventDefault(); navigate('/') }}>
+                Home
+              </a>
+              <a href="#/draw" className="nav-active" aria-current="page">
+                Draw
+              </a>
+            </div>
+            <div className="nav-actions">
+              <a
+                className="btn btn-primary"
+                href="#/"
+                onClick={(event) => { event.preventDefault(); navigate('/') }}
+              >
+                Back to home
+              </a>
+            </div>
+          </nav>
+        </div>
+      </header>
+
+      <main className="container draw-main">
+        <div className="draw-head">
+          <div>
+            <p className="section-label">Draw · moving object tracking</p>
+            <h1 className="draw-title">Track a moving object with a QR marker</h1>
+            <p className="draw-subtitle">
+              Stick a small QR marker (1–6) onto an object, start the camera, and follow its exact
+              position in real time. Sub-pixel corner refinement + smoothing tracks the center point,
+              and M1–M6 can calibrate a 2D space.
+            </p>
+          </div>
+          <div className="draw-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-lg"
+              onClick={startCamera}
+              disabled={isActive}
+            >
+              {status === 'starting' ? 'Starting…' : 'Start'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-lg"
+              onClick={stopCamera}
+              disabled={!isActive}
+            >
+              Stop
+            </button>
+          </div>
+        </div>
+
+        <div className="draw-status-row">
+          <span className={`status-pill status-${status}`}>
+            <span className="status-dot" />
+            {status === 'idle' && 'Camera off'}
+            {status === 'starting' && 'Requesting camera…'}
+            {status === 'scanning' && `Tracking · ${samples} samples`}
+            {status === 'error' && 'Camera error'}
+          </span>
+          <span className={`status-pill ${isCalibrated ? 'status-scanning' : ''}`}>
+            {isCalibrated
+              ? `2D calibrated · ±${(calibration.error * 100).toFixed(1)}% (${calibration.points} markers)`
+              : '2D space: raw camera frame'}
+          </span>
+          <span className={`status-pill ${motion.moving ? 'status-scanning' : ''}`}>
+            {motion.moving ? `Moving · ${motion.speed.toFixed(0)} px/s` : 'Object still'}
+          </span>
+          {isCalibrated && (
+            <button type="button" className="btn btn-ghost" onClick={resetCalibration}>
+              Reset calibration
+            </button>
+          )}
+          {liveCode && <span className="live-code">Locked: {shortLabel(liveCode)}</span>}
+        </div>
+
+        {error && (
+          <p className="draw-error" role="alert">
+            {error}
+          </p>
+        )}
+
+        <div className="draw-workspace">
+          <div className={`viewfinder${isActive ? ' active' : ''}`}>
+            <video
+              ref={videoRef}
+              className="camera-feed"
+              playsInline
+              muted
+              autoPlay
+              aria-label="Live camera footage"
+            />
+            <canvas ref={overlayRef} className="scan-overlay" aria-hidden="true" />
+
+            {isActive && (
+              <div className="viewfinder-ui" aria-hidden="true">
+                <span className="corner tl" />
+                <span className="corner tr" />
+                <span className="corner bl" />
+                <span className="corner br" />
+                <span className="scan-line" />
+              </div>
+            )}
+
+            {!isActive && (
+              <div className="viewfinder-empty">
+                <svg
+                  width="44"
+                  height="44"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z" />
+                  <circle cx="12" cy="13" r="3.5" />
+                </svg>
+                <p>Press <strong>Start</strong> to open your camera</p>
+                <span>Allow camera access when your browser asks</span>
+              </div>
+            )}
+          </div>
+
+          <aside className="tracking-panel">
+            <div className="tracking-head">
+              <h2>2D space</h2>
+              <span className="tracking-mode">
+                {isCalibrated ? 'Calibrated' : 'Normalized frame'}
+              </span>
+            </div>
+
+            <div className="space-map" aria-label="2D marker position map">
+              <div className="space-grid" />
+              {MARKERS.map((marker) => (
+                <span
+                  key={marker.id}
+                  className="space-anchor"
+                  style={mapPoint({ x: marker.u, y: marker.v })}
+                >
+                  {marker.id}
+                </span>
+              ))}
+              {trailView.map((p, index) => (
+                <span
+                  key={`t-${index}`}
+                  className="space-trail"
+                  style={{
+                    ...mapPoint(p),
+                    opacity: 0.2 + (0.7 * index) / Math.max(1, trailView.length - 1),
+                  }}
+                />
+              ))}
+              {tracked.map((item) => {
+                const p = item.spacePoint
+                if (!p) return null
+                return (
+                  <span
+                    key={item.key}
+                    className={`space-point${item.key === primary?.key ? ' primary' : ''}`}
+                    style={mapPoint(p)}
+                    title={`${item.id} (${p.x.toFixed(3)}, ${p.y.toFixed(3)})`}
+                  />
+                )
+              })}
+            </div>
+
+            <div className="precision-readout">
+              {primary ? (
+                <>
+                  <div className="precision-title">
+                    <strong>Pinned: {primary.id}</strong>
+                    <span>{primary.isKnown ? 'Marker locked' : 'Unlisted QR'}</span>
+                  </div>
+                  <div className="precision-grid">
+                    <div>
+                      <span>Camera px</span>
+                      <code>
+                        {primary.point.x.toFixed(1)}, {primary.point.y.toFixed(1)}
+                      </code>
+                    </div>
+                    <div>
+                      <span>{isCalibrated ? '2D space (u, v)' : 'Frame (x, y)'}</span>
+                      <code>
+                        {primary.spacePoint.x.toFixed(3)}, {primary.spacePoint.y.toFixed(3)}
+                      </code>
+                    </div>
+                  </div>
+                  <p className="precision-note">
+                    Sub-pixel corners from finder-edge line fits; center from quad diagonal
+                    intersection, temporally smoothed.
+                  </p>
+                </>
+              ) : (
+                <p className="precision-note">
+                  Point your camera at a QR code to lock onto its exact center. Show four or more
+                  M1–M6 markers to calibrate the 2D space.
+                </p>
+              )}
+            </div>
+
+            {tracked.length > 0 && (
+              <ul className="tracked-list">
+                {tracked.map((item) => (
+                  <li key={item.key}>
+                    <span className="tracked-id">{item.id}</span>
+                    <span className="tracked-coords">
+                      {item.spacePoint.x.toFixed(3)}, {item.spacePoint.y.toFixed(3)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </aside>
+        </div>
+
+        <section className="results-panel" aria-live="polite">
+          <div className="results-head">
+            <h2>Detected QR codes</h2>
+            {detections.length > 0 && (
+              <button type="button" className="btn btn-ghost" onClick={() => setDetections([])}>
+                Clear
+              </button>
+            )}
+          </div>
+
+          {detections.length === 0 ? (
+            <p className="results-empty">
+              No QR codes yet. Point your camera at a code to see its contents here.
+            </p>
+          ) : (
+            <ul className="detection-list">
+              {detections.map((item) => (
+                <li className="detection-item" key={item.id}>
+                  <div className="detection-body">
+                    <code>{item.value}</code>
+                    <span>{item.time}</span>
+                  </div>
+                  <button type="button" className="btn btn-secondary" onClick={() => copyValue(item)}>
+                    {copiedId === item.id ? 'Copied' : 'Copy'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="marker-sheet" aria-labelledby="marker-sheet-title">
+          <div className="marker-sheet-head">
+            <div>
+              <p className="section-label">Suggested markers &amp; arrangement</p>
+              <h2 id="marker-sheet-title">Place these 6 QR codes in a 3 × 2 grid</h2>
+              <p>
+                Each code holds just one digit (1–6) — the smallest Version 1 QR (21 × 21 modules),
+                so it stays readable even when printed very small and stuck on a moving object.
+                Use high error correction, pure black on white, and keep the white quiet zone. For
+                2D calibration, place M1–M6 at the corners/midpoints of your area.
+              </p>
+            </div>
+            <button type="button" className="btn btn-secondary" onClick={() => window.print()}>
+              Print marker sheet
+            </button>
+          </div>
+
+          <div className="marker-grid">
+            {MARKERS.map((marker) => (
+              <div className="marker-card" key={marker.id}>
+                <div className="marker-card-top">
+                  <strong>{marker.id}</strong>
+                  <span>
+                    u {marker.u.toFixed(1)} · v {marker.v.toFixed(1)}
+                  </span>
+                </div>
+                {qrImages[marker.id] ? (
+                  <button
+                    type="button"
+                    className="marker-zoom"
+                    onClick={() => setFocusedMarker(marker.id)}
+                    aria-label={`Enlarge ${marker.id}`}
+                  >
+                    <img
+                      src={qrImages[marker.id]}
+                      alt={`QR code ${marker.id}`}
+                      width="260"
+                      height="260"
+                    />
+                  </button>
+                ) : (
+                  <div className="marker-placeholder" />
+                )}
+                <div className="marker-card-foot">
+                  <code>{marker.value}</code>
+                  {qrImages[marker.id] && (
+                    <a
+                      className="btn btn-secondary"
+                      href={qrImages[marker.id]}
+                      download={`VisionDraw-${marker.id}.png`}
+                    >
+                      Save
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {focusedMarker && qrImages[focusedMarker] && (
+          <div className="marker-modal" role="dialog" aria-modal="true" aria-label={`Marker ${focusedMarker}`}>
+            <button
+              type="button"
+              className="marker-modal-backdrop"
+              aria-label="Close"
+              onClick={() => setFocusedMarker(null)}
+            />
+            <div className="marker-modal-card">
+              <div className="marker-modal-head">
+                <strong>{focusedMarker}</strong>
+                <button type="button" className="btn btn-secondary" onClick={() => setFocusedMarker(null)}>
+                  Close
+                </button>
+              </div>
+              <img
+                src={qrImages[focusedMarker]}
+                alt={`QR code ${focusedMarker} enlarged`}
+                className="marker-modal-img"
+              />
+              <p>Single-digit code <code>{focusedMarker.replace('M', '')}</code> · Version 1 (21×21) · show this full-screen for far-distance scanning.</p>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  )
+}

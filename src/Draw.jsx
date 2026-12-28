@@ -904,39 +904,60 @@ export default function Draw() {
               ))}
             </div>
 
-            <div className="object-demo" aria-label="Example: QR sticker on an object">
-              <p className="object-demo-label">Stick on object</p>
-              <svg viewBox="0 0 260 220" className="object-demo-svg" role="img" aria-label="Box with QR code sticker">
+            <div className="object-demo" aria-label="Example: QR sticker on top of an object">
+              <p className="object-demo-label">Stick on top surface</p>
+              <svg viewBox="0 0 260 230" className="object-demo-svg" role="img" aria-label="Object with QR code sticker on top surface">
                 <defs>
                   <linearGradient id="boxTop" x1="0" y1="0" x2="1" y2="1">
-                    <stop stopColor="#f3f4f6" />
-                    <stop offset="1" stopColor="#d1d5db" />
+                    <stop stopColor="#f8fafc" />
+                    <stop offset="1" stopColor="#dbe1ea" />
                   </linearGradient>
                   <linearGradient id="boxSide" x1="0" y1="0" x2="0" y2="1">
                     <stop stopColor="#e5e7eb" />
                     <stop offset="1" stopColor="#9ca3af" />
                   </linearGradient>
                 </defs>
+                {/* fixed camera hint */}
+                <rect x="112" y="8" width="36" height="22" rx="4" fill="#111827" />
+                <polygon points="118,30 142,30 148,42 112,42" fill="#374151" />
+                <text x="130" y="56" fontSize="9" fill="#6b7280" fontFamily="Inter, system-ui, sans-serif" textAnchor="middle">fixed camera</text>
+                <path d="M130 58 L130 78" fill="none" stroke="#9ca3af" strokeWidth="1.5" strokeDasharray="3 3" />
+
                 {/* object (box) */}
-                <polygon points="130,40 230,85 130,130 30,85" fill="url(#boxTop)" stroke="#9ca3af" />
-                <polygon points="30,85 130,130 130,210 30,165" fill="url(#boxSide)" stroke="#9ca3af" />
-                <polygon points="130,130 230,85 230,165 130,210" fill="#cbd5e1" stroke="#9ca3af" />
-                {/* QR sticker on front face */}
-                <g transform="translate(148,126) skewY(-24) scale(0.72,0.86)">
-                  <rect x="0" y="0" width="70" height="70" rx="3" fill="#ffffff" stroke="#e5e7eb" />
-                  {qrImages.M1 && <image href={qrImages.M1} x="5" y="5" width="60" height="60" />}
+                <polygon points="130,78 225,120 130,162 35,120" fill="url(#boxTop)" stroke="#94a3b8" />
+                <polygon points="35,120 130,162 130,214 35,172" fill="url(#boxSide)" stroke="#94a3b8" />
+                <polygon points="130,162 225,120 225,172 130,214" fill="#cbd5e1" stroke="#94a3b8" />
+
+                {/* QR sticker on TOP surface */}
+                <g transform="translate(130,120)">
+                  <g transform="matrix(0.55,-0.24,0.55,0.24,0,0)">
+                    <rect x="-34" y="-34" width="68" height="68" rx="3" fill="#ffffff" stroke="#e5e7eb" />
+                    {qrImages.M1 && <image href={qrImages.M1} x="-30" y="-30" width="60" height="60" />}
+                    {/* rotation indicator */}
+                    <path d="M42 -10 A18 18 0 0 1 30 18" fill="none" stroke="#ef4444" strokeWidth="1.8" />
+                    <polygon points="30,18 35,10 24,12" fill="#ef4444" />
+                  </g>
                 </g>
-                {/* arrow + label */}
-                <path d="M210 150 C235 145, 242 130, 236 118" fill="none" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" />
-                <polygon points="236,118 230,126 242,126" fill="#ef4444" />
-                <text x="196" y="168" fontSize="12" fill="#ef4444" fontFamily="Inter, system-ui, sans-serif" fontWeight="700">QR sticker</text>
-                <text x="196" y="182" fontSize="10" fill="#6b7280" fontFamily="Inter, system-ui, sans-serif">code "1"</text>
-                {/* motion hint */}
-                <path d="M45 60 L85 60" fill="none" stroke="#22c55e" strokeWidth="2" strokeDasharray="4 3" />
-                <polygon points="85,60 78,56 78,64" fill="#22c55e" />
-                <text x="40" y="52" fontSize="10" fill="#16a34a" fontFamily="Inter, system-ui, sans-serif" fontWeight="600">moves</text>
+
+                {/* red center dot */}
+                <circle cx="130" cy="120" r="4" fill="#ef4444" />
+                <circle cx="130" cy="120" r="7" fill="none" stroke="#ffffff" strokeWidth="2" />
+
+                {/* labels */}
+                <path d="M176 98 C200 88, 214 90, 222 102" fill="none" stroke="#ef4444" strokeWidth="1.8" strokeLinecap="round" />
+                <polygon points="176,98 184,94 182,103" fill="#ef4444" />
+                <text x="214" y="116" fontSize="11" fill="#ef4444" fontFamily="Inter, system-ui, sans-serif" fontWeight="700">QR on top</text>
+                <text x="214" y="129" fontSize="9" fill="#6b7280" fontFamily="Inter, system-ui, sans-serif">code "1"</text>
+
+                {/* XY axes */}
+                <path d="M48 196 L78 196" stroke="#3b82f6" strokeWidth="1.5" />
+                <polygon points="78,196 73,193 73,199" fill="#3b82f6" />
+                <path d="M48 196 L48 170" stroke="#3b82f6" strokeWidth="1.5" />
+                <polygon points="48,170 45,175 51,175" fill="#3b82f6" />
+                <text x="80" y="199" fontSize="9" fill="#3b82f6" fontFamily="Inter, system-ui, sans-serif" fontWeight="700">X</text>
+                <text x="40" y="168" fontSize="9" fill="#3b82f6" fontFamily="Inter, system-ui, sans-serif" fontWeight="700">Y</text>
               </svg>
-              <p className="object-demo-note">Camera tracks the red dot (X, Y, rotation).</p>
+              <p className="object-demo-note">Stick QR on the top surface. Fixed camera reads X, Y, and rotation (θ).</p>
             </div>
           </div>
         </section>

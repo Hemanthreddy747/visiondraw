@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useRef, useState } from 'react'
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import jsQR from 'jsqr'
 import AR from './vendor-aruco.js'
 import { navigate } from './router'
@@ -21,6 +21,8 @@ const DEFAULT_SETTINGS = {
   smoothing: 0.45,
   showTrail: true,
   showLabels: true,
+  markerType: 'auto', // auto | aruco | qr
+  arucoDict: 'ARUCO_MIP_36h12',
 }
 const TRACK_TIMEOUT_MS = 1500
 const TRAIL_LENGTH = 24
@@ -42,9 +44,10 @@ export default function Draw() {
   const [copiedId, setCopiedId] = useState(null)
   const [tracked, setTracked] = useState([])
   const [calibration, setCalibration] = useState(null)
-  const [qrImages] = useState(() => {
+  const qrImages = useMemo(() => {
     try {
-      const dict = AR.DICTIONARIES.ARUCO_MIP_36h12
+      const dictName = settings.arucoDict || 'ARUCO_MIP_36h12'
+      const dict = AR.DICTIONARIES[dictName] || AR.DICTIONARIES.ARUCO_MIP_36h12
       const n = Math.sqrt(dict.nBits)
       const code = BigInt(dict.codeList[0])
       const dim = n + 2
@@ -64,7 +67,7 @@ export default function Draw() {
       const url = canvas.toDataURL('image/png')
       return { M0:url, TAG0:url }
     } catch { const base = import.meta.env.BASE_URL || '/'; return { M0: base + 'tag36h11-0.png', TAG0: base + 'tag36h11-0.png' } }
-  })
+  }, [settings.arucoDict])
   const [focusedMarker, setFocusedMarker] = useState(null)
   const [motion, setMotion] = useState({ moving: false, speed: 0 })
   const [trailView, setTrailView] = useState([])
@@ -344,78 +347,84 @@ export default function Draw() {
 
       let result = null
 
-      // ArUco MIP 36h12 (js-aruco2) - fast, precise corners, designed for tracking.
-      try {
-        if (!arucoRef.current) arucoRef.current = new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12' })
-        const markers = arucoRef.current.detect(imageData)
-        if (markers && markers.length > 0) {
-          const valid = markers.filter((m) => {
-            if (!m.corners || m.corners.length !== 4) return false
-            // Accept only known marker IDs to avoid false positives.
-            if (!MARKER_BY_TAG_ID.has(m.id)) return false
-            const c = m.corners
-            const sides = [0, 1, 2, 3].map((i) => Math.hypot(c[(i + 1) % 4].x - c[i].x, c[(i + 1) % 4].y - c[i].y))
-            const perim = sides[0] + sides[1] + sides[2] + sides[3]
-            const area = Math.abs(
-              (c[0].x * c[1].y - c[1].x * c[0].y) +
-              (c[1].x * c[2].y - c[2].x * c[1].y) +
-              (c[2].x * c[3].y - c[3].x * c[2].y) +
-              (c[3].x * c[0].y - c[0].x * c[3].y)
-            ) / 2
-            if (perim < 40 || area < 120) return false
-            const minSide = Math.min(...sides)
-            const maxSide = Math.max(...sides)
-            if (maxSide > minSide * 3.5) return false
-            // Convexity check.
-            let sign = 0
-            for (let i = 0; i < 4; i++) {
-              const a = c[i], b = c[(i + 1) % 4], d = c[(i + 2) % 4]
-              const cross = (b.x - a.x) * (d.y - b.y) - (b.y - a.y) * (d.x - b.x)
-              if (cross !== 0) { const sgn = cross > 0 ? 1 : -1; if (sign === 0) sign = sgn; else if (sign !== sgn) return false }
-            }
-            return true
-          })
-
-          if (valid.length > 0) {
-            let m = valid[0]
-            // Prefer nearest to last tracked point to reduce jumps.
-            if (valid.length > 1 && trackedRef.current.size > 0) {
-              let last = null
-              for (const e of trackedRef.current.values()) if (!last || e.lastSeen > last.lastSeen) last = e
-              if (last?.point) {
-                m = valid
-                  .map((v) => ({
-                    v,
-                    cx: (v.corners[0].x + v.corners[1].x + v.corners[2].x + v.corners[3].x) / 4,
-                    cy: (v.corners[0].y + v.corners[1].y + v.corners[2].y + v.corners[3].y) / 4,
-                  }))
-                  .sort((a, b) => Math.hypot(a.cx - last.point.x, a.cy - last.point.y) - Math.hypot(b.cx - last.point.x, b.cy - last.point.y))[0].v
-              }
-            }
-            const corners = m.corners.map((c) => ({ x: c.x, y: c.y }))
-            const marker = MARKER_BY_TAG_ID.get(m.id)
-            result = { value: marker.value, corners, tagId: m.id }
+      // ArUco marker detection (js-aruco2) - fast, precise corners.
+      const s = settingsRef.current
+      const arucoEnabled = s.markerType === 'aruco' || s.markerType === 'auto'
+      if (arucoEnabled) {
+        try {
+          const dictName = s.arucoDict || 'ARUCO_MIP_36h12'
+          if (!arucoRef.current || arucoRef.current._dictName !== dictName) {
+            arucoRef.current = new AR.Detector({ dictionaryName: dictName })
+            arucoRef.current._dictName = dictName
           }
+          const markers = arucoRef.current.detect(imageData)
+          if (markers && markers.length > 0) {
+            const valid = markers.filter((m) => {
+              if (!m.corners || m.corners.length !== 4) return false
+              if (m.id === undefined || m.id === null || m.id < 0) return false
+              const c = m.corners
+              const sides = [0, 1, 2, 3].map((i) => Math.hypot(c[(i + 1) % 4].x - c[i].x, c[(i + 1) % 4].y - c[i].y))
+              const perim = sides[0] + sides[1] + sides[2] + sides[3]
+              const area = Math.abs(
+                (c[0].x * c[1].y - c[1].x * c[0].y) +
+                (c[1].x * c[2].y - c[2].x * c[1].y) +
+                (c[2].x * c[3].y - c[3].x * c[2].y) +
+                (c[3].x * c[0].y - c[0].x * c[3].y)
+              ) / 2
+              if (perim < 30 || area < 60) return false
+              const minSide = Math.min(...sides)
+              const maxSide = Math.max(...sides)
+              if (maxSide > minSide * 4) return false
+              let sign = 0
+              for (let i = 0; i < 4; i++) {
+                const a = c[i], b = c[(i + 1) % 4], d = c[(i + 2) % 4]
+                const cross = (b.x - a.x) * (d.y - b.y) - (b.y - a.y) * (d.x - b.x)
+                if (cross !== 0) { const sgn = cross > 0 ? 1 : -1; if (sign === 0) sign = sgn; else if (sign !== sgn) return false }
+              }
+              return true
+            })
+
+            if (valid.length > 0) {
+              let m = valid[0]
+              if (valid.length > 1 && trackedRef.current.size > 0) {
+                let last = null
+                for (const e of trackedRef.current.values()) if (!last || e.lastSeen > last.lastSeen) last = e
+                if (last?.point) {
+                  m = valid
+                    .map((v) => ({
+                      v,
+                      cx: (v.corners[0].x + v.corners[1].x + v.corners[2].x + v.corners[3].x) / 4,
+                      cy: (v.corners[0].y + v.corners[1].y + v.corners[2].y + v.corners[3].y) / 4,
+                    }))
+                    .sort((a, b) => Math.hypot(a.cx - last.point.x, a.cy - last.point.y) - Math.hypot(b.cx - last.point.x, b.cy - last.point.y))[0].v
+                }
+              }
+              const corners = m.corners.map((c) => ({ x: c.x, y: c.y }))
+              const known = MARKER_BY_TAG_ID.get(m.id)
+              result = { value: known?.value ?? `${dictName}:${m.id}`, corners, tagId: m.id }
+            }
+          }
+        } catch {
+          // no detection
         }
-      } catch {
-        // no detection
       }
 
-      // QR fallback only for known marker values (disabled when using ArUco-only IDs).
-      if (!result && detectorRef.current) {
+      // QR fallback (enabled in qr/auto modes).
+      const allowQr = settingsRef.current.markerType === 'qr' || settingsRef.current.markerType === 'auto'
+      if (!result && allowQr && detectorRef.current) {
         try {
           const codes = await detectorRef.current.detect(canvas)
-          const code = codes?.find((c) => MARKER_BY_VALUE.has(c.rawValue))
-          if (code) result = { value: code.rawValue, corners: code.cornerPoints }
+          const code = codes?.[0]
+          if (code?.cornerPoints?.length === 4) result = { value: code.rawValue, corners: code.cornerPoints }
         } catch {
           detectorRef.current = null
         }
       }
 
-      if (!result) {
+      if (!result && allowQr) {
         const decoded = jsQR(imageData.data, imageData.width, imageData.height)
-        if (decoded && MARKER_BY_VALUE.has(decoded.data)) {
-          result = { value: decoded.data, corners: decoded.location?.cornerPoints }
+        if (decoded?.location?.cornerPoints?.length === 4) {
+          result = { value: decoded.data, corners: decoded.location.cornerPoints }
         }
       }
 
@@ -769,7 +778,7 @@ export default function Draw() {
             <p className="section-label">Draw Â· moving object tracking</p>
             <h1 className="draw-title">Track a moving object with a marker</h1>
             <p className="draw-subtitle">
-              Stick one ArUco 36h12 marker (ID 0, 36-bit low-density) on the top surface of the
+              Stick one ArUco marker (ID 0) on the top surface of the
               object, start the fixed camera, and track its exact X, Y position and rotation in real time.
             </p>
           </div>
@@ -1069,7 +1078,7 @@ export default function Draw() {
           <div className="marker-sheet-head">
             <div>
               <p className="section-label">Marker</p>
-              <h2 id="marker-sheet-title">ArUco MIP 36h12 (ID 0)</h2>
+              <h2 id="marker-sheet-title">{settings.arucoDict} (ID 0)</h2>
               <p>
                 36-bit low-density marker (8Ã—8 modules incl. border) for fast, precise tracking.
                 Print it, keep the white border, and stick it flat on the top surface of the object.
@@ -1085,7 +1094,7 @@ export default function Draw() {
               {MARKERS.map((marker) => (
                 <div className="marker-card marker-card-minimal" key={marker.id}>
                   <div className="marker-card-top">
-                    <strong>ArUco MIP 36h12</strong>
+                    <strong>{settings.arucoDict}</strong>
                     <span>ID: 0</span>
                   </div>
                   {qrImages[marker.id] ? (
@@ -1106,12 +1115,12 @@ export default function Draw() {
                     <div className="marker-placeholder" />
                   )}
                   <div className="marker-card-foot">
-                    <code>ARUCO_MIP_36h12 id=0</code>
+                    <code>{settings.arucoDict} id=0</code>
                     {qrImages[marker.id] && (
                       <a
                         className="btn btn-secondary"
                         href={qrImages[marker.id]}
-                        download="ArUco-MIP-36h12-id0.png"
+                        download={`ArUco-${settings.arucoDict}-id0.png`}
                       >
                         Save
                       </a>
@@ -1198,6 +1207,23 @@ export default function Draw() {
               </label>
 
               <label className="setting-row">
+                <span>Marker type</span>
+                <select value={settings.markerType} onChange={(e) => setSettings((s) => ({ ...s, markerType: e.target.value }))}>
+                  <option value="auto">Auto (ArUco + QR)</option>
+                  <option value="aruco">ArUco marker only</option>
+                  <option value="qr">QR code only</option>
+                </select>
+              </label>
+
+              <label className="setting-row">
+                <span>ArUco dictionary</span>
+                <select value={settings.arucoDict} onChange={(e) => setSettings((s) => ({ ...s, arucoDict: e.target.value }))}>
+                  <option value="ARUCO_MIP_36h12">ARUCO_MIP_36h12 (36-bit, recommended)</option>
+                  <option value="ARUCO">ARUCO (original)</option>
+                </select>
+              </label>
+
+              <label className="setting-row">
                 <span>Accuracy</span>
                 <select value={settings.accuracy} onChange={(e) => setSettings((s) => ({ ...s, accuracy: e.target.value }))}>
                   <option value="high">High (sub-pixel + smoothing)</option>
@@ -1260,6 +1286,8 @@ export default function Draw() {
     </div>
   )
 }
+
+
 
 
 

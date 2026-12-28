@@ -62,6 +62,7 @@ export default function Draw() {
       MARKERS.map(async (marker) => [
         marker.id,
         await QRCode.toDataURL(marker.value, {
+          version: 2,
           width: 420,
           margin: 4,
           errorCorrectionLevel: 'H',
@@ -627,8 +628,8 @@ export default function Draw() {
             <p className="section-label">Draw · moving object tracking</p>
             <h1 className="draw-title">Track a moving object with a QR marker</h1>
             <p className="draw-subtitle">
-              Stick a small QR marker (1, 2, or 3) onto an object, start the camera, and follow its
-              exact X, Y position and rotation in real time. The red dot shows the precise center.
+              Stick one minimal QR marker (data: "1") onto the top surface of the object, start the
+              fixed camera, and track its exact X, Y position and rotation in real time.
             </p>
           </div>
           <div className="draw-actions">
@@ -851,11 +852,12 @@ export default function Draw() {
         <section className="marker-sheet" aria-labelledby="marker-sheet-title">
           <div className="marker-sheet-head">
             <div>
-              <p className="section-label">Minimal markers</p>
-              <h2 id="marker-sheet-title">3 tiny QR codes (1, 2, 3)</h2>
+              <p className="section-label">Minimal marker</p>
+              <h2 id="marker-sheet-title">1 minimal QR code (data: "1")</h2>
               <p>
-                Each QR contains just one character — the smallest possible code (21 × 21). Print
-                small, keep the white border, and stick one on the object you want to track.
+                Single Version 2 QR (25 × 25 modules) with minimum data (<code>1</code>). Low density,
+                high error correction, wide white border — print it and stick it on the top surface of
+                the object.
               </p>
             </div>
             <button type="button" className="btn btn-secondary" onClick={() => window.print()}>

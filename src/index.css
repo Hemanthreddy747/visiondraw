@@ -1543,7 +1543,7 @@ ul {
 }
 
 .marker-grid-3 {
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(180px, 240px));
 }
 
 .marker-card-minimal img,

@@ -1,9 +1,7 @@
-// Minimal 1-character QR payloads -> Version 1 (21x21) codes, fastest to scan.
-// 3 markers are enough for simple object tracking (use 1 on the object).
+// Single minimal-data QR (Version 2, 25x25) for long-distance detection.
+// Payload is just "1" (minimum data).
 export const MARKERS = [
-  { id: 'M1', value: '1', u: 0, v: 0, row: 1, col: 1 },
-  { id: 'M2', value: '2', u: 1, v: 0, row: 1, col: 2 },
-  { id: 'M3', value: '3', u: 0.5, v: 1, row: 2, col: 1 },
+  { id: 'M1', value: '1', u: 0.5, v: 0.5, row: 1, col: 1 },
 ]
 
 export const MARKER_BY_VALUE = new Map(MARKERS.map((marker) => [marker.value, marker]))

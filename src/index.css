@@ -2235,3 +2235,400 @@ ul {
     padding-inline: 10px;
   }
 }
+
+/* Image, print sheet and calibration controls */
+.draw-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 24px 24px 40px;
+}
+
+.control-card {
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--bg);
+  box-shadow: var(--shadow-sm);
+}
+
+.control-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.control-head h2 {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.control-upload {
+  position: relative;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+
+.control-upload input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.control-empty {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.crop-block {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.crop-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.crop-editor {
+  position: relative;
+  width: min(100%, 720px);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #111;
+  user-select: none;
+  touch-action: none;
+}
+
+.crop-image {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.crop-shade {
+  position: absolute;
+  inset: 0;
+}
+
+.crop-rect {
+  position: absolute;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+  cursor: move;
+  min-width: 20px;
+  min-height: 20px;
+}
+
+.crop-handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  background: #fff;
+  border: 2px solid #5b5cf6;
+  border-radius: 3px;
+}
+
+.crop-handle.nw { left: -7px; top: -7px; cursor: nwse-resize; }
+.crop-handle.ne { right: -7px; top: -7px; cursor: nesw-resize; }
+.crop-handle.sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
+.crop-handle.se { right: -7px; bottom: -7px; cursor: nwse-resize; }
+
+.dot-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 180px;
+  gap: 18px;
+  align-items: start;
+}
+
+.dot-sliders {
+  display: grid;
+  gap: 14px;
+}
+
+.control-range {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.control-range-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.control-range-head strong {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  color: var(--accent-dark);
+}
+
+.control-range input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.dot-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dot-stats strong {
+  color: var(--ink);
+}
+
+.dot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dot-actions .btn,
+.calib-info .btn {
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.control-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.dot-preview {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.pen-calib {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.pen-qr {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+
+.pen-qr img {
+  width: 108px;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.pen-qr .btn {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.calib-info {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.calib-info p {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.calib-note {
+  color: var(--accent-dark) !important;
+  font-weight: 650;
+}
+
+.guidance-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.legend-dot.green {
+  background: #22c55e;
+}
+
+.legend-dot.red {
+  margin-left: 8px;
+  background: #ef4444;
+}
+
+.guidance-settings {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+
+.control-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.control-check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.guidance-settings .control-range {
+  width: 100%;
+}
+
+@media (max-width: 1100px) {
+  .draw-controls {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .draw-controls {
+    padding: 16px 16px 32px;
+  }
+
+  .dot-settings {
+    grid-template-columns: 1fr;
+  }
+
+  .dot-preview {
+    max-width: 240px;
+  }
+}
+
+/* Downloadable wall + pen QR stickers */
+.qr-stickers {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0 24px 48px;
+}
+
+.qr-stickers .control-head {
+  align-items: flex-start;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 18px 18px 0 0;
+  background: var(--bg);
+  margin-bottom: 0;
+}
+
+.qr-stickers .control-head h2 {
+  font-size: 18px;
+}
+
+.qr-stickers .control-head .control-hint {
+  margin-top: 6px;
+  max-width: 760px;
+}
+
+.qr-tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 18px 18px;
+  background: var(--surface);
+}
+
+.qr-tile {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 14px 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+}
+
+.qr-tile-img {
+  display: grid;
+  place-items: center;
+  width: 112px;
+  height: 112px;
+  border: 1px solid #e6e6ef;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.qr-tile-img img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+
+
+.qr-tile-meta {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.qr-tile-meta code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-weight: 700;
+  color: var(--accent-dark);
+}
+
+.qr-tile-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.qr-tile-actions .btn {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .qr-stickers {
+    padding: 0 16px 32px;
+  }
+
+  .qr-tile-grid {
+    padding: 12px;
+  }
+}

@@ -2019,8 +2019,8 @@ ul {
 .camera-stage {
   position: relative;
   margin: 4%;
-  border: 2px solid #c9c9de;
-  border-radius: 20px;
+  border: none;
+  border-radius: 0;
   box-shadow: var(--shadow-md);
   aspect-ratio: 16 / 9;
   background: #101018;

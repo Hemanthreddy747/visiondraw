@@ -426,16 +426,13 @@ export default function Draw() {
         })
       let solved = pairs.length >= 4 ? solveHomography(pairs) : null
       if (solved && solved.rmsMm <= 12) {
-        const inv = invertHomography(solved.matrix)
         // Reject anything whose real-world size does not match the printed QR tile.
-        const sized = inv
-          ? pairs.filter((pair) => {
-              const mmPerPx = localMmPerPixel(inv, pair.centerPx)
-              if (!mmPerPx) return false
-              const sizeMm = pair.detection.borderPx * mmPerPx
-              return Math.abs(sizeMm - WALL_QR_MM) <= WALL_QR_MM * 0.28
-            })
-          : []
+        const sized = pairs.filter((pair) => {
+          const mmPerPx = localMmPerPixel(solved.matrix, pair.centerPx)
+          if (!mmPerPx) return false
+          const sizeMm = pair.detection.borderPx * mmPerPx
+          return Math.abs(sizeMm - WALL_QR_MM) <= WALL_QR_MM * 0.28
+        })
         if (sized.length >= 4) {
           pairs = sized
           solved = solveHomography(sized)
@@ -461,7 +458,7 @@ export default function Draw() {
       if (homography) {
         const penDet = unique.find((d) => d.isPen)
         if (penDet) {
-          const mmPerPx = localMmPerPixel(homography.inv, penDet.centerPx)
+          const mmPerPx = localMmPerPixel(homography.matrix, penDet.centerPx)
           const sizeMm = mmPerPx ? penDet.borderPx * mmPerPx : 0
           if (sizeMm >= PEN_QR_MM * 0.6 && sizeMm <= PEN_QR_MM * 1.5) {
             const centerMm = applyHomography(homography.matrix, penDet.centerPx)
@@ -516,8 +513,9 @@ export default function Draw() {
       const penNow = penRef.current
       if (gridNow && penNow && performance.now() - penNow.at < 400) {
         const cell = snapToCell(gridNow, penNow.tipMm)
-        if (cell.isDot) visitedRef.current.add(cell.key)
-        guidanceRef.current = cell
+        const nearCell = cell.distanceMm <= gridNow.pitch * 0.8
+        if (cell.isDot && nearCell) visitedRef.current.add(cell.key)
+        guidanceRef.current = nearCell ? cell : null
       } else {
         guidanceRef.current = null
       }
@@ -955,15 +953,6 @@ export default function Draw() {
             aria-label="Live camera footage"
           />
           <canvas ref={overlayRef} className="scan-overlay" aria-hidden="true" />
-
-          {isLive && (
-            <div className="feed-badge" aria-live="polite">
-              <span className="feed-live-dot" aria-hidden="true" />
-              100% width{resolution ? ` · ${resolution.width}×${resolution.height}` : ''}
-              {hud.refCount > 0 ? ` · ${hud.refCount}/8 QRs` : ''}
-              {hud.rmsMm != null ? ` · ${hud.rmsMm.toFixed(1)} mm err` : ''}
-            </div>
-          )}
 
           {!isLive && (
             <div className="camera-placeholder">

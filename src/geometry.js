@@ -146,11 +146,11 @@ export function rotatePoint(point, deg) {
   }
 }
 
-// Local mm-per-pixel scale at a point, used to classify blob physical sizes.
-export function localMmPerPixel(hInv, point) {
-  const a = applyHomography(hInv, point)
-  const bx = applyHomography(hInv, { x: point.x + 1, y: point.y })
-  const by = applyHomography(hInv, { x: point.x, y: point.y + 1 })
+// Local mm-per-pixel scale at a point (uses a pixel->mm homography).
+export function localMmPerPixel(pixelToMm, point) {
+  const a = applyHomography(pixelToMm, point)
+  const bx = applyHomography(pixelToMm, { x: point.x + 1, y: point.y })
+  const by = applyHomography(pixelToMm, { x: point.x, y: point.y + 1 })
   if (!a || !bx || !by) return null
   return (Math.hypot(bx.x - a.x, bx.y - a.y) + Math.hypot(by.x - a.x, by.y - a.y)) / 2
 }

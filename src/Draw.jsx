@@ -27,7 +27,7 @@ import { detectMiniQrMarkers, markerAngleDeg } from './miniQrDetect'
 import { applyHomography, invertHomography, localMmPerPixel, rotatePoint, smoothAngle, smoothPoint, solveHomography } from './geometry'
 import DetectionSettings from './DetectionSettingsModal'
 import CameraPicker from './CameraPicker'
-import { cameraVideoConstraints, loadCameraSettings, saveCameraSettings } from './cameraSettings'
+import { applyCameraZoom, cameraRestartKey, cameraVideoConstraints, loadCameraSettings, readCameraCapabilities, saveCameraSettings } from './cameraSettings'
 import { clampRoi, detectorOptions, loadDetectionSettings, saveDetectionSettings } from './detectionSettings'
 
 const FOCUS_DEBOUNCE_MS = 90
@@ -197,6 +197,7 @@ export default function Draw() {
   const settingsRef = useRef(settings)
   const [cameraSettings, setCameraSettings] = useState(loadCameraSettings)
   const cameraSettingsRef = useRef(cameraSettings)
+  const [cameraCaps, setCameraCaps] = useState(null)
   const statusRef = useRef(status)
   const handleSettingsChange = useCallback((patch) => {
     setSettings((prev) => ({ ...prev, ...patch }))
@@ -293,6 +294,7 @@ export default function Draw() {
     }
     setResolution(null)
     setFocusNote('')
+    setCameraCaps(null)
     setStatus('idle')
   }, [])
 
@@ -351,6 +353,9 @@ export default function Draw() {
       updateResolution()
 
       const track = stream.getVideoTracks()[0]
+      setCameraCaps(readCameraCapabilities(track))
+      void applyCameraZoom(track, cameraSettingsRef.current.zoom)
+        .then(() => setCameraCaps(readCameraCapabilities(track)))
       const caps = typeof track?.getCapabilities === 'function' ? track.getCapabilities() : {}
       const modes = caps.focusMode || []
       const canManualFocus = 'focusDistance' in caps || modes.includes('manual')
@@ -776,17 +781,20 @@ export default function Draw() {
   // Restart the stream immediately when a different camera or resolution is chosen.
   const startCameraRef = useRef(startCamera)
   useEffect(() => { startCameraRef.current = startCamera }, [startCamera])
-  const cameraKeyRef = useRef(JSON.stringify(cameraSettings))
+  const cameraKeyRef = useRef(cameraRestartKey(cameraSettings))
   useEffect(() => {
     cameraSettingsRef.current = cameraSettings
     saveCameraSettings(cameraSettings)
-    const key = JSON.stringify(cameraSettings)
+    const key = cameraRestartKey(cameraSettings)
     if (key !== cameraKeyRef.current) {
       cameraKeyRef.current = key
       if (statusRef.current === 'live') {
         stopCamera()
         startCameraRef.current()
       }
+    } else {
+      const track = streamRef.current?.getVideoTracks?.()[0]
+      void applyCameraZoom(track, cameraSettings.zoom).then(() => setCameraCaps(readCameraCapabilities(track)))
     }
   }, [cameraSettings, stopCamera])
 
@@ -1042,6 +1050,7 @@ export default function Draw() {
           settings={cameraSettings}
           onChange={handleCameraChange}
           active={isLive}
+          caps={cameraCaps}
         />
 
         <div className="focus-bar" role="group" aria-label="Manual focus adjustment bar">

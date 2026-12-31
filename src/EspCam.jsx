@@ -3,7 +3,7 @@ import { navigate } from './router'
 import { detectMiniQrMarkers } from './miniQrDetect'
 import DetectionSettings from './DetectionSettingsModal'
 import CameraPicker from './CameraPicker'
-import { cameraVideoConstraints, loadCameraSettings, saveCameraSettings } from './cameraSettings'
+import { applyCameraZoom, cameraRestartKey, cameraVideoConstraints, loadCameraSettings, readCameraCapabilities, saveCameraSettings } from './cameraSettings'
 import { clampRoi, detectorOptions, loadDetectionSettings, saveDetectionSettings } from './detectionSettings'
 
 const LOST_GRACE_MS = 150
@@ -84,6 +84,7 @@ export default function EspCam() {
   const settingsRef = useRef(settings)
   const [cameraSettings, setCameraSettings] = useState(loadCameraSettings)
   const cameraSettingsRef = useRef(cameraSettings)
+  const [cameraCaps, setCameraCaps] = useState(null)
   const statusRef = useRef(status)
 
   useEffect(() => { espBaseRef.current = espBase }, [espBase])
@@ -209,6 +210,7 @@ export default function EspCam() {
     clearPulse()
     setPenDetected(false)
     setVideoAspect(null)
+    setCameraCaps(null)
     setStatus('idle')
   }, [clearPulse])
 
@@ -251,6 +253,10 @@ export default function EspCam() {
       video.srcObject = stream
       await video.play()
       if (seq !== startSeqRef.current) return
+      const track = stream.getVideoTracks()[0]
+      setCameraCaps(readCameraCapabilities(track))
+      void applyCameraZoom(track, cameraSettingsRef.current.zoom)
+        .then(() => setCameraCaps(readCameraCapabilities(track)))
       if (video.videoWidth && video.videoHeight) {
         setVideoAspect(video.videoWidth / video.videoHeight)
       }
@@ -486,17 +492,20 @@ export default function EspCam() {
   // Restart the stream immediately when a different camera or resolution is chosen.
   const startCameraRef = useRef(startCamera)
   useEffect(() => { startCameraRef.current = startCamera }, [startCamera])
-  const cameraKeyRef = useRef(JSON.stringify(cameraSettings))
+  const cameraKeyRef = useRef(cameraRestartKey(cameraSettings))
   useEffect(() => {
     cameraSettingsRef.current = cameraSettings
     saveCameraSettings(cameraSettings)
-    const key = JSON.stringify(cameraSettings)
+    const key = cameraRestartKey(cameraSettings)
     if (key !== cameraKeyRef.current) {
       cameraKeyRef.current = key
       if (statusRef.current === 'live') {
         stopCamera()
         startCameraRef.current()
       }
+    } else {
+      const track = streamRef.current?.getVideoTracks?.()[0]
+      void applyCameraZoom(track, cameraSettings.zoom).then(() => setCameraCaps(readCameraCapabilities(track)))
     }
   }, [cameraSettings, stopCamera])
 
@@ -588,6 +597,7 @@ export default function EspCam() {
           settings={cameraSettings}
           onChange={handleCameraChange}
           active={isLive}
+          caps={cameraCaps}
         />
 
         <section className="draw-controls" aria-label="ESP32 controls" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))' }}>

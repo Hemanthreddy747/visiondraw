@@ -25,10 +25,10 @@ import {
 } from './dotSheet'
 import { detectMiniQrMarkers, markerAngleDeg } from './miniQrDetect'
 import { applyHomography, invertHomography, localMmPerPixel, rotatePoint, smoothAngle, smoothPoint, solveHomography } from './geometry'
+import DetectionSettings from './DetectionSettingsModal'
+import { clampRoi, detectorOptions, loadDetectionSettings, saveDetectionSettings } from './detectionSettings'
 
 const FOCUS_DEBOUNCE_MS = 90
-const DETECT_INTERVAL_MS = 70
-const MAX_SAMPLE_WIDTH = 960
 const MESH_DIVS = 5
 
 function CameraIcon() {
@@ -191,6 +191,14 @@ export default function Draw() {
   const [calibActive, setCalibActive] = useState(false)
   const [calibNote, setCalibNote] = useState('')
   const [pdfBusy, setPdfBusy] = useState(false)
+  const [settings, setSettings] = useState(loadDetectionSettings)
+  const settingsRef = useRef(settings)
+  const handleSettingsChange = useCallback((patch) => {
+    setSettings((prev) => ({ ...prev, ...patch }))
+  }, [])
+  const handleSettingsReset = useCallback((next) => {
+    setSettings(next)
+  }, [])
   const [hud, setHud] = useState({
     refCount: 0,
     rmsMm: null,
@@ -201,6 +209,11 @@ export default function Draw() {
     visitedDots: 0,
     totalDots: 0,
   })
+
+  useEffect(() => {
+    settingsRef.current = settings
+    saveDetectionSettings(settings)
+  }, [settings])
 
   const grid = useMemo(
     () => (photo?.img ? buildDotGrid(photo.img, contrast, threshold, crop, dotPitchMm, dotDiameterMm) : null),
@@ -289,11 +302,12 @@ export default function Draw() {
     try {
       let stream
       try {
+        const lowRes = settingsRef.current.lowerCameraRes
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: 'environment' },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
+            width: { ideal: lowRes ? 640 : 1920 },
+            height: { ideal: lowRes ? 480 : 1080 },
           },
           audio: false,
         })
@@ -360,7 +374,7 @@ export default function Draw() {
 
       const loop = (now) => {
         if (seq !== startSeqRef.current || !streamRef.current) return
-        if (!inFlightRef.current && now - lastSampleRef.current >= DETECT_INTERVAL_MS) {
+        if (!inFlightRef.current && now - lastSampleRef.current >= settingsRef.current.detectIntervalMs) {
           lastSampleRef.current = now
           detectFnRef.current?.()
         }
@@ -383,22 +397,56 @@ export default function Draw() {
 
     inFlightRef.current = true
     try {
+      const s = settingsRef.current
+      const frameNow = performance.now()
+      // Only narrow to the pen once homography is locked; full frame is needed to find wall QRs.
+      let roi = null
+      if (
+        s.roiEnabled &&
+        s.roiScale < 1 &&
+        homographyRef.current?.inv &&
+        penRef.current &&
+        frameNow - penRef.current.at < 400
+      ) {
+        const penPx = applyHomography(homographyRef.current.inv, penRef.current.centerMm)
+        if (penPx) {
+          roi = clampRoi(
+            penPx,
+            s.roiScale * Math.min(video.videoWidth, video.videoHeight),
+            video.videoWidth,
+            video.videoHeight,
+          )
+        }
+      }
+      const src = roi || { x: 0, y: 0, w: video.videoWidth, h: video.videoHeight }
+
       if (!sampleCanvasRef.current) sampleCanvasRef.current = document.createElement('canvas')
       const canvas = sampleCanvasRef.current
-      const scale = Math.min(1, MAX_SAMPLE_WIDTH / video.videoWidth)
-      canvas.width = Math.round(video.videoWidth * scale)
-      canvas.height = Math.round(video.videoHeight * scale)
+      const scale = Math.min(1, s.sampleWidth / src.w)
+      const cw = Math.max(1, Math.round(src.w * scale))
+      const ch = Math.max(1, Math.round(src.h * scale))
+      if (s.reuseCanvas) {
+        if (canvas.width !== cw) canvas.width = cw
+        if (canvas.height !== ch) canvas.height = ch
+      } else {
+        canvas.width = cw
+        canvas.height = ch
+      }
       const ctx = canvas.getContext('2d', { willReadFrequently: true })
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
-      const { detections } = detectMiniQrMarkers(imageData)
+      ctx.drawImage(video, src.x, src.y, src.w, src.h, 0, 0, cw, ch)
+      const imageData = ctx.getImageData(0, 0, cw, ch)
+      const { detections } = detectMiniQrMarkers(imageData, {
+        ...detectorOptions(s),
+        stopOnPen: false, // Draw needs all wall QRs plus the pen
+      })
       if (!streamRef.current) return
 
       const invScale = 1 / scale
+      const toVideo = (p) => ({ x: src.x + p.x * invScale, y: src.y + p.y * invScale })
       const fullDetections = detections.map((d) => ({
         ...d,
-        corners: d.corners.map((p) => ({ x: p.x * invScale, y: p.y * invScale })),
-        centerPx: { x: d.centerPx.x * invScale, y: d.centerPx.y * invScale },
+        corners: d.corners.map(toVideo),
+        centerPx: toVideo(d.centerPx),
         borderPx: d.borderPx * invScale,
       }))
 
@@ -956,6 +1004,11 @@ export default function Draw() {
             aria-label="Live camera footage"
           />
           <canvas ref={overlayRef} className="scan-overlay" aria-hidden="true" />
+          <DetectionSettings
+            settings={settings}
+            onChange={handleSettingsChange}
+            onReset={handleSettingsReset}
+          />
 
           {!isLive && (
             <div className="camera-placeholder">

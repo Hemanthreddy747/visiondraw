@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { navigate } from './router'
 import { detectMiniQrMarkers } from './miniQrDetect'
+import DetectionSettings from './DetectionSettingsModal'
+import { clampRoi, detectorOptions, loadDetectionSettings, saveDetectionSettings } from './detectionSettings'
 
-const DETECT_INTERVAL_MS = 0
-const MAX_SAMPLE_WIDTH = 640
 const LOST_GRACE_MS = 150
-const LED_GLOW_MS = 200
-const RESCAN_DELAY_MS = 180
 
 function CameraIcon() {
   return (
@@ -80,9 +78,22 @@ export default function EspCam() {
   const [ledWanted, setLedWantedState] = useState(false)
   const [debug, setDebug] = useState({ candidateCount: 0, detections: 0, pen: false, inTarget: false, w: 0, h: 0, decodedValues: '' })
   const [videoAspect, setVideoAspect] = useState(null)
+  const [settings, setSettings] = useState(loadDetectionSettings)
+  const settingsRef = useRef(settings)
 
   useEffect(() => { espBaseRef.current = espBase }, [espBase])
   useEffect(() => { autoLedRef.current = autoLed }, [autoLed])
+  useEffect(() => {
+    settingsRef.current = settings
+    saveDetectionSettings(settings)
+  }, [settings])
+
+  const handleSettingsChange = useCallback((patch) => {
+    setSettings((prev) => ({ ...prev, ...patch }))
+  }, [])
+  const handleSettingsReset = useCallback((next) => {
+    setSettings(next)
+  }, [])
 
   const syncLed = useCallback(async (wanted, reason = '') => {
     const base = espBaseRef.current
@@ -135,9 +146,10 @@ export default function EspCam() {
     scanPausedRef.current = false
   }, [])
 
-  // LED on for LED_GLOW_MS; scanning resumes RESCAN_DELAY_MS after LED glow starts.
+  // LED on for ledGlowMs; scanning resumes rescanDelayMs after LED glow starts.
   const startPulse = useCallback(() => {
     clearPulse()
+    const { ledGlowMs, rescanDelayMs } = settingsRef.current
     pulsingRef.current = true
     scanPausedRef.current = true
     if (ledWantedRef.current !== true) {
@@ -149,7 +161,7 @@ export default function EspCam() {
     const resumeTimer = setTimeout(() => {
       scanPausedRef.current = false
       pulseTimersRef.current = pulseTimersRef.current.filter((id) => id !== resumeTimer)
-    }, RESCAN_DELAY_MS)
+    }, rescanDelayMs)
 
     const offTimer = setTimeout(() => {
       pulseTimersRef.current = []
@@ -161,7 +173,7 @@ export default function EspCam() {
         void syncLed(false, 'pulse complete')
       }
       pulsingRef.current = false
-    }, LED_GLOW_MS)
+    }, ledGlowMs)
 
     pulseTimersRef.current = [resumeTimer, offTimer]
   }, [clearPulse, syncLed])
@@ -177,6 +189,10 @@ export default function EspCam() {
       streamRef.current = null
     }
     if (videoRef.current) videoRef.current.srcObject = null
+    if (overlayRef.current) {
+      overlayRef.current._penBox = null
+      overlayRef.current._penCenterVideo = null
+    }
     inFlightRef.current = false
     lastSeenPenRef.current = 0
     penDetectedRef.current = false
@@ -201,8 +217,13 @@ export default function EspCam() {
     try {
       let stream
       try {
+        const lowRes = settingsRef.current.lowerCameraRes
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: lowRes ? 640 : 1280 },
+            height: { ideal: lowRes ? 480 : 720 },
+          },
           audio: false,
         })
       } catch (err) {
@@ -336,23 +357,45 @@ export default function EspCam() {
         if (!v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return
         inFlightRef.current = true
         try {
-          if (!sampleCanvasRef.current) sampleCanvasRef.current = document.createElement('canvas')
-          const canvas = sampleCanvasRef.current
-          const scale = Math.min(1, MAX_SAMPLE_WIDTH / v.videoWidth)
-          canvas.width = Math.round(v.videoWidth * scale)
-          canvas.height = Math.round(v.videoHeight * scale)
-          const ctx = canvas.getContext('2d', { willReadFrequently: true })
-          ctx.drawImage(v, 0, 0, canvas.width, canvas.height)
-          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
-          const { detections, candidateCount } = detectMiniQrMarkers(imageData, { minContrast: 25 })
-          const invScale = 1 / scale
-          const pen = detections.find((d) => d.isPen || d.value === 'P')
+          const s = settingsRef.current
           const overlay = overlayRef.current
           const nowMs = performance.now()
+          const target = { x: v.videoWidth * 0.5, y: v.videoHeight * 0.5, r: Math.min(v.videoWidth, v.videoHeight) * 0.16 }
+
+          // Optional ROI: search around the last pen position, or the target circle before acquisition.
+          let roi = null
+          if (s.roiEnabled && s.roiScale < 1) {
+            const lastCenter = overlay?._penCenterVideo
+            const center = lastCenter && nowMs - lastSeenPenRef.current < 500 ? lastCenter : target
+            roi = clampRoi(center, s.roiScale * Math.min(v.videoWidth, v.videoHeight), v.videoWidth, v.videoHeight)
+          }
+          const src = roi || { x: 0, y: 0, w: v.videoWidth, h: v.videoHeight }
+
+          if (!sampleCanvasRef.current) sampleCanvasRef.current = document.createElement('canvas')
+          const canvas = sampleCanvasRef.current
+          const scale = Math.min(1, s.sampleWidth / src.w)
+          const cw = Math.max(1, Math.round(src.w * scale))
+          const ch = Math.max(1, Math.round(src.h * scale))
+          if (s.reuseCanvas) {
+            if (canvas.width !== cw) canvas.width = cw
+            if (canvas.height !== ch) canvas.height = ch
+          } else {
+            canvas.width = cw
+            canvas.height = ch
+          }
+          const ctx = canvas.getContext('2d', { willReadFrequently: true })
+          ctx.drawImage(v, src.x, src.y, src.w, src.h, 0, 0, cw, ch)
+          const imageData = ctx.getImageData(0, 0, cw, ch)
+          const { detections, candidateCount } = detectMiniQrMarkers(imageData, {
+            ...detectorOptions(s),
+            minContrast: 25,
+          })
+          const invScale = 1 / scale
+          const toVideo = (p) => ({ x: src.x + p.x * invScale, y: src.y + p.y * invScale })
+          const pen = detections.find((d) => d.isPen || d.value === 'P')
 
           // Target circle in VIDEO coordinates (same proportions as render circle).
-          const target = { x: v.videoWidth * 0.5, y: v.videoHeight * 0.5, r: Math.min(v.videoWidth, v.videoHeight) * 0.16 }
-          const penCenterVideo = pen ? { x: pen.centerPx.x * invScale, y: pen.centerPx.y * invScale } : null
+          const penCenterVideo = pen ? toVideo(pen.centerPx) : null
           const inTarget = Boolean(penCenterVideo && Math.hypot(penCenterVideo.x - target.x, penCenterVideo.y - target.y) <= target.r)
           inTargetRef.current = inTarget
 
@@ -382,12 +425,13 @@ export default function EspCam() {
             }
             if (overlay) {
               overlay._penBox = {
-                corners: pen.corners.map((p) => ({ x: p.x * invScale, y: p.y * invScale })),
+                corners: pen.corners.map(toVideo),
                 inTarget,
               }
+              overlay._penCenterVideo = penCenterVideo
             }
             if (autoLedRef.current && !pulsingRef.current) {
-              // Pulse LED 200ms when pen QR is inside the circle; pause scanning 180ms.
+              // Pulse LED when pen QR is inside the circle, using settings-driven durations.
               if (inTarget) {
                 startPulse()
               } else if (ledSentRef.current !== false) {
@@ -398,7 +442,10 @@ export default function EspCam() {
               }
             }
           } else {
-            if (overlay) overlay._penBox = null
+            if (overlay) {
+              overlay._penBox = null
+              overlay._penCenterVideo = null
+            }
             const since = nowMs - lastSeenPenRef.current
             if (lastSeenPenRef.current > 0 && since > LOST_GRACE_MS) {
               if (penDetectedRef.current) {
@@ -426,7 +473,7 @@ export default function EspCam() {
 
       const loop = async (now) => {
         if (seq !== startSeqRef.current || !streamRef.current) return
-        if (!inFlightRef.current && now - lastSampleRef.current >= DETECT_INTERVAL_MS) {
+        if (!inFlightRef.current && now - lastSampleRef.current >= settingsRef.current.detectIntervalMs) {
           lastSampleRef.current = now
           detect()
         }
@@ -505,6 +552,11 @@ export default function EspCam() {
             }}
           />
           <canvas ref={overlayRef} className="scan-overlay" aria-hidden="true" />
+          <DetectionSettings
+            settings={settings}
+            onChange={handleSettingsChange}
+            onReset={handleSettingsReset}
+          />
           {isLive && (
             <div className="feed-badge" aria-live="polite">
               <span className="feed-live-dot" style={{ background: penDetected ? '#22c55e' : '#f59e0b', boxShadow: penDetected ? '0 0 0 4px rgba(34,197,94,0.22)' : '0 0 0 4px rgba(245,158,11,0.22)' }} />

@@ -41,42 +41,46 @@ function luma(imageData, x, y) {
   return 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]
 }
 
-function detectDarkComponents(imageData) {
+function detectDarkComponents(imageData, options = {}) {
+  const { useFixedThreshold = false, thresholdValue = 110, dilate = true } = options
   const { width: w, height: h, data } = imageData
   const n = w * h
   const gray = new Uint8Array(n)
-  const histogram = new Uint32Array(256)
+  const histogram = useFixedThreshold ? null : new Uint32Array(256)
   for (let i = 0; i < n; i++) {
     const p = i * 4
     const g = (0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]) | 0
     gray[i] = g
-    histogram[g]++
+    if (histogram) histogram[g]++
   }
-  const threshold = otsuThreshold(histogram, n)
+  const threshold = useFixedThreshold ? thresholdValue : otsuThreshold(histogram, n)
 
   // 1 px dilation only for grouping: keeps a rotated thin border connected at corners.
   // Geometry and fill statistics still use the original (undilated) dark pixels.
   const dark = new Uint8Array(n)
   for (let i = 0; i < n; i++) dark[i] = gray[i] < threshold ? 1 : 0
-  const dilated = new Uint8Array(n)
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const idx = y * w + x
-      if (dark[idx]) {
-        dilated[idx] = 1
-        continue
-      }
-      let near = 0
-      for (let dy = -1; dy <= 1 && !near; dy++) {
-        const ny = y + dy
-        if (ny < 0 || ny >= h) continue
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = x + dx
-          if (nx < 0 || nx >= w) continue
-          if (dark[ny * w + nx]) { near = 1; break }
+  let dilated = dark
+  if (dilate) {
+    dilated = new Uint8Array(n)
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = y * w + x
+        if (dark[idx]) {
+          dilated[idx] = 1
+          continue
         }
+        let near = 0
+        for (let dy = -1; dy <= 1 && !near; dy++) {
+          const ny = y + dy
+          if (ny < 0 || ny >= h) continue
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx
+            if (nx < 0 || nx >= w) continue
+            if (dark[ny * w + nx]) { near = 1; break }
+          }
+        }
+        dilated[idx] = near
       }
-      dilated[idx] = near
     }
   }
 
@@ -184,6 +188,77 @@ function isRingCandidate(blob) {
   )
 }
 
+function cornersFromAngle(pixels, { c, s }) {
+  const count = pixels.length / 2
+  const corners = [
+    { score: Infinity, x: 0, y: 0 },
+    { score: Infinity, x: 0, y: 0 },
+    { score: -Infinity, x: 0, y: 0 },
+    { score: -Infinity, x: 0, y: 0 },
+  ]
+  for (let i = 0; i < count; i++) {
+    const x = pixels[i * 2] + 0.5
+    const y = pixels[i * 2 + 1] + 0.5
+    const u = x * c + y * s
+    const v = -x * s + y * c
+    const scores = [u + v, -u + v, u + v, -u + v]
+    for (let k = 0; k < 4; k++) {
+      const better = k < 2 ? scores[k] < corners[k].score : scores[k] > corners[k].score
+      if (better) {
+        corners[k].score = scores[k]
+        corners[k].x = x
+        corners[k].y = y
+      }
+    }
+  }
+  return corners.map(({ x, y }) => ({ x, y }))
+}
+
+// Fast orientation: PCA initial angle + narrow refinement (~9 evaluations instead of 115).
+function findRectOrientationFast(pixels) {
+  const count = pixels.length / 2
+  let mx = 0, my = 0
+  for (let i = 0; i < count; i++) {
+    mx += pixels[i * 2] + 0.5
+    my += pixels[i * 2 + 1] + 0.5
+  }
+  mx /= count
+  my /= count
+  let sxx = 0, syy = 0, sxy = 0
+  for (let i = 0; i < count; i++) {
+    const ax = pixels[i * 2] + 0.5 - mx
+    const ay = pixels[i * 2 + 1] + 0.5 - my
+    sxx += ax * ax
+    syy += ay * ay
+    sxy += ax * ay
+  }
+  const baseRad = 0.5 * Math.atan2(2 * sxy, sxx - syy)
+  const evaluate = (angleRad) => {
+    const c = Math.cos(angleRad)
+    const s = Math.sin(angleRad)
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity
+    for (let i = 0; i < count; i++) {
+      const u = (pixels[i * 2] + 0.5) * c + (pixels[i * 2 + 1] + 0.5) * s
+      const v = -(pixels[i * 2] + 0.5) * s + (pixels[i * 2 + 1] + 0.5) * c
+      if (u < minU) minU = u
+      if (u > maxU) maxU = u
+      if (v < minV) minV = v
+      if (v > maxV) maxV = v
+    }
+    return { angleRad, c, s, minU, maxU, minV, maxV, area: (maxU - minU) * (maxV - minV) }
+  }
+  let best = evaluate(baseRad)
+  for (let d = -12; d <= 12; d += 3) {
+    const e = evaluate(baseRad + (d * Math.PI) / 180)
+    if (e.area < best.area) best = e
+  }
+  return {
+    corners: cornersFromAngle(pixels, best),
+    width: best.maxU - best.minU,
+    height: best.maxV - best.minV,
+  }
+}
+
 // Minimum-area rectangle orientation of the ring's dark pixels (0..90 degrees).
 function findRectOrientation(pixels) {
   const count = pixels.length / 2
@@ -221,29 +296,9 @@ function findRectOrientation(pixels) {
     if (e.area < best.area) best = e
   }
 
-  const { c, s, minU, maxU, minV, maxV } = best
-  // Pick real extreme corner pixels for each of the 4 corners (TL, TR, BR, BL).
-  const corners = [
-    { score: Infinity, x: 0, y: 0 },
-    { score: Infinity, x: 0, y: 0 },
-    { score: -Infinity, x: 0, y: 0 },
-    { score: -Infinity, x: 0, y: 0 },
-  ]
-  for (let i = 0; i < count; i++) {
-    const u = xs[i] * c + ys[i] * s
-    const v = -xs[i] * s + ys[i] * c
-    const scores = [u + v, -u + v, u + v, -u + v]
-    for (let k = 0; k < 4; k++) {
-      const better = k < 2 ? scores[k] < corners[k].score : scores[k] > corners[k].score
-      if (better) {
-        corners[k].score = scores[k]
-        corners[k].x = xs[i]
-        corners[k].y = ys[i]
-      }
-    }
-  }
+  const { minU, maxU, minV, maxV } = best
   return {
-    corners: corners.map(({ x, y }) => ({ x, y })),
+    corners: cornersFromAngle(pixels, best),
     width: maxU - minU,
     height: maxV - minV,
   }
@@ -434,16 +489,18 @@ function canonicalEdge(corners, k) {
 }
 
 export function detectMiniQrMarkers(imageData, options = {}) {
-  const { blobs, threshold } = detectDarkComponents(imageData)
-  const candidates = blobs.filter(isRingCandidate)
+  const { blobs, threshold } = detectDarkComponents(imageData, options)
+  const candidates = blobs.filter(isRingCandidate).slice(0, options.maxCandidates ?? 60)
   const detections = []
   const minContrast = options.minContrast ?? 65
 
   for (const blob of candidates) {
-    const rect = findRectOrientation(blob.pixels)
+    const rect = options.fastOrientation
+      ? findRectOrientationFast(blob.pixels)
+      : findRectOrientation(blob.pixels)
     const width = (rect.width + rect.height) / 2
     if (width < 10) continue
-    const corners = refineCorners(imageData, rect.corners)
+    const corners = options.refineCorners === false ? rect.corners : refineCorners(imageData, rect.corners)
     const sampled = sampleBits(imageData, corners, { minContrast })
     if (!sampled) continue
     const decoded = decodeBits(sampled.bits)
@@ -460,7 +517,7 @@ export function detectMiniQrMarkers(imageData, options = {}) {
     })
     const borderPx = sides.reduce((s, v) => s + v, 0) / 4
 
-    detections.push({
+    const detection = {
       code: marker.code,
       value: marker.value,
       isPen: marker.id === 'PEN',
@@ -472,7 +529,9 @@ export function detectMiniQrMarkers(imageData, options = {}) {
       hamming: decoded.dist,
       margin: decoded.margin,
       contrast: Math.round(sampled.contrast),
-    })
+    }
+    detections.push(detection)
+    if (options.stopOnPen && detection.isPen) break
   }
 
   return { detections, threshold, candidateCount: candidates.length }

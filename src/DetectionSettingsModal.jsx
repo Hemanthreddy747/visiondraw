@@ -81,7 +81,7 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
             <h3 className="settings-group-title">Sampling &amp; cadence</h3>
             <ToggleRow
               label="Search window (ROI)"
-              hint="Only scan around the target circle / last pen position"
+              hint="While the pen QR is tracked, scan only a small window around it; otherwise scan the whole screen"
               checked={settings.roiEnabled}
               onChange={(roiEnabled) => set({ roiEnabled })}
             />
@@ -94,6 +94,17 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
               display={`${Math.round(settings.roiScale * 100)}%`}
               disabled={!settings.roiEnabled}
               onChange={(pct) => set({ roiScale: pct / 100 })}
+            />
+            <SliderRow
+              label="Full-screen rescan after"
+              hint="Switch to full-frame detection when pen QR is missing for this long (0 = always full screen)"
+              value={settings.fullScanOnLostMs}
+              min={0}
+              max={3000}
+              step={100}
+              display={settings.fullScanOnLostMs === 0 ? 'always' : `${settings.fullScanOnLostMs}ms`}
+              disabled={!settings.roiEnabled}
+              onChange={(fullScanOnLostMs) => set({ fullScanOnLostMs })}
             />
             <SliderRow
               label="Sample width"

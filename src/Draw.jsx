@@ -399,14 +399,15 @@ export default function Draw() {
     try {
       const s = settingsRef.current
       const frameNow = performance.now()
-      // Only narrow to the pen once homography is locked; full frame is needed to find wall QRs.
+      // Only narrow to the pen while it is tracked; full frame is needed for wall QRs
+      // and to reacquire the pen anywhere on screen after it is lost.
       let roi = null
       if (
         s.roiEnabled &&
         s.roiScale < 1 &&
         homographyRef.current?.inv &&
         penRef.current &&
-        frameNow - penRef.current.at < 400
+        frameNow - penRef.current.at < s.fullScanOnLostMs
       ) {
         const penPx = applyHomography(homographyRef.current.inv, penRef.current.centerMm)
         if (penPx) {

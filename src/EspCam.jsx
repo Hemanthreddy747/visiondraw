@@ -341,12 +341,17 @@ export default function EspCam() {
           const nowMs = performance.now()
           const target = { x: v.videoWidth * 0.5, y: v.videoHeight * 0.5, r: Math.min(v.videoWidth, v.videoHeight) * 0.16 }
 
-          // Optional ROI: search around the last pen position, or the target circle before acquisition.
+          // Fast ROI only while tracking a recently seen pen. Otherwise scan the whole
+          // frame so the pen QR can be found anywhere on screen and reacquired after loss.
           let roi = null
-          if (s.roiEnabled && s.roiScale < 1) {
-            const lastCenter = overlay?._penCenterVideo
-            const center = lastCenter && nowMs - lastSeenPenRef.current < 500 ? lastCenter : target
-            roi = clampRoi(center, s.roiScale * Math.min(v.videoWidth, v.videoHeight), v.videoWidth, v.videoHeight)
+          const lastCenter = overlay?._penCenterVideo
+          if (
+            s.roiEnabled &&
+            s.roiScale < 1 &&
+            lastCenter &&
+            nowMs - lastSeenPenRef.current < s.fullScanOnLostMs
+          ) {
+            roi = clampRoi(lastCenter, s.roiScale * Math.min(v.videoWidth, v.videoHeight), v.videoWidth, v.videoHeight)
           }
           const src = roi || { x: 0, y: 0, w: v.videoWidth, h: v.videoHeight }
 

@@ -4,6 +4,7 @@ export const DEFAULT_DETECTION_SETTINGS = {
   // Speed / sampling
   roiEnabled: true,
   roiScale: 0.45, // fraction of the shorter frame side used as the search window
+  fullScanOnLostMs: 1000, // switch to whole-screen scan after pen QR is missing this long
   sampleWidth: 320, // max width of the frame handed to the detector
   detectIntervalMs: 30, // minimum gap between detections
   lowerCameraRes: true, // ask the browser for 640x480 instead of 1280x720
@@ -26,6 +27,7 @@ export const DEFAULT_DETECTION_SETTINGS = {
 
 const LIMITS = {
   roiScale: [0.2, 1],
+  fullScanOnLostMs: [0, 3000],
   sampleWidth: [160, 960],
   detectIntervalMs: [0, 120],
   threshold: [60, 180],

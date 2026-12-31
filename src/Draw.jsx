@@ -422,7 +422,8 @@ export default function Draw() {
 
       if (!sampleCanvasRef.current) sampleCanvasRef.current = document.createElement('canvas')
       const canvas = sampleCanvasRef.current
-      const scale = Math.min(1, s.sampleWidth / src.w)
+      const effWidth = Math.min(1280, Math.round(s.sampleWidth * s.smallQrZoom))
+      const scale = Math.min(1, effWidth / src.w)
       const cw = Math.max(1, Math.round(src.w * scale))
       const ch = Math.max(1, Math.round(src.h * scale))
       if (s.reuseCanvas) {
@@ -716,15 +717,6 @@ export default function Draw() {
       ctx.arc(target.x, target.y, radius * 1.65 * pulse, 0, Math.PI * 2)
       ctx.stroke()
 
-      ctx.fillStyle = 'rgba(17, 17, 27, 0.8)'
-      const label = guidance.isDot ? 'MARK DOT' : 'SKIP'
-      ctx.font = `700 ${11 * dpr}px Inter, system-ui, sans-serif`
-      const tw = ctx.measureText(label).width
-      ctx.beginPath()
-      ctx.roundRect(target.x - tw / 2 - 7 * dpr, target.y - radius * 1.65 * pulse - 22 * dpr, tw + 14 * dpr, 18 * dpr, 5 * dpr)
-      ctx.fill()
-      ctx.fillStyle = '#ffffff'
-      ctx.fillText(label, target.x - tw / 2, target.y - radius * 1.65 * pulse - 9 * dpr)
       ctx.restore()
     }
 
@@ -761,17 +753,6 @@ export default function Draw() {
         ctx.strokeStyle = '#38bdf8'
         ctx.stroke()
 
-        if (guidance) {
-          const text = `${guidance.distanceMm.toFixed(1)} mm`
-          ctx.font = `650 ${11 * dpr}px Inter, system-ui, sans-serif`
-          const tw = ctx.measureText(text).width
-          ctx.fillStyle = 'rgba(17, 17, 27, 0.75)'
-          ctx.beginPath()
-          ctx.roundRect(tip.x + 10 * dpr, tip.y + 8 * dpr, tw + 12 * dpr, 18 * dpr, 5 * dpr)
-          ctx.fill()
-          ctx.fillStyle = '#e0f2fe'
-          ctx.fillText(text, tip.x + 16 * dpr, tip.y + 21 * dpr)
-        }
         ctx.restore()
       }
     }

@@ -308,11 +308,6 @@ export default function EspCam() {
           ctx.moveTo(target.x, target.y - 10 * dpr)
           ctx.lineTo(target.x, target.y + 10 * dpr)
           ctx.stroke()
-          ctx.fillStyle = inside ? '#22c55e' : '#ffffff'
-          ctx.font = `700 ${13 * dpr}px Inter, system-ui, sans-serif`
-          ctx.textAlign = 'center'
-          ctx.fillText(inside ? 'QR IN CIRCLE - LED ON' : 'Place PEN QR inside circle', target.x, target.y - target.r - 12 * dpr)
-          ctx.textAlign = 'start'
           ctx.restore()
 
           if (det) {
@@ -330,22 +325,6 @@ export default function EspCam() {
             })
             ctx.closePath()
             ctx.stroke()
-            ctx.shadowBlur = 0
-            ctx.fillStyle = inside ? '#22c55e' : '#f59e0b'
-            ctx.font = `700 ${14 * dpr}px Inter, system-ui, sans-serif`
-            ctx.fillText(inside ? 'PEN QR (IN TARGET)' : 'PEN QR (move to circle)', toX(det.corners[0].x), toY(det.corners[0].y) - 8 * dpr)
-            ctx.restore()
-          }
-
-          const dbg = overlay._debug
-          if (dbg) {
-            ctx.save()
-            ctx.fillStyle = 'rgba(17,17,27,0.72)'
-            ctx.fillRect(10 * dpr, 10 * dpr, 300 * dpr, 56 * dpr)
-            ctx.fillStyle = '#fff'
-            ctx.font = `${12 * dpr}px ui-monospace, Consolas, monospace`
-            ctx.fillText(`candidates: ${dbg.candidateCount}  decoded: ${dbg.detections}  pen: ${dbg.pen ? 'YES' : 'no'}`, 18 * dpr, 30 * dpr)
-            ctx.fillText(`sample: ${dbg.w}x${dbg.h}  inCircle: ${dbg.inTarget ? 'YES' : 'no'}  seen:[${dbg.decodedValues || '-'}]`, 18 * dpr, 50 * dpr)
             ctx.restore()
           }
         }
@@ -373,7 +352,8 @@ export default function EspCam() {
 
           if (!sampleCanvasRef.current) sampleCanvasRef.current = document.createElement('canvas')
           const canvas = sampleCanvasRef.current
-          const scale = Math.min(1, s.sampleWidth / src.w)
+          const effWidth = Math.min(1280, Math.round(s.sampleWidth * s.smallQrZoom))
+          const scale = Math.min(1, effWidth / src.w)
           const cw = Math.max(1, Math.round(src.w * scale))
           const ch = Math.max(1, Math.round(src.h * scale))
           if (s.reuseCanvas) {
@@ -557,12 +537,6 @@ export default function EspCam() {
             onChange={handleSettingsChange}
             onReset={handleSettingsReset}
           />
-          {isLive && (
-            <div className="feed-badge" aria-live="polite">
-              <span className="feed-live-dot" style={{ background: penDetected ? '#22c55e' : '#f59e0b', boxShadow: penDetected ? '0 0 0 4px rgba(34,197,94,0.22)' : '0 0 0 4px rgba(245,158,11,0.22)' }} />
-{penDetected ? (debug.inTarget ? 'Pen QR in target circle' : 'Pen QR detected - move into circle') : 'Scanning for pen QR...'}
-            </div>
-          )}
           {!isLive && (
             <div className="camera-placeholder">
               <CameraIcon />

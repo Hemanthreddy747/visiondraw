@@ -176,15 +176,16 @@ function detectDarkComponents(imageData, options = {}) {
 }
 
 // Ring candidates: square-ish bounding box and ~40% fill (hollow square frame).
-function isRingCandidate(blob) {
+function isRingCandidate(blob, minMarkerPx = 10) {
+  const s = minMarkerPx / 10
   return (
-    blob.area >= 40 &&
-    blob.pixels.length >= 80 &&
+    blob.area >= Math.max(12, Math.round(40 * s * s)) &&
+    blob.pixels.length >= Math.max(24, Math.round(80 * s * s)) &&
     blob.fill >= 0.2 &&
     blob.fill <= 0.72 &&
     blob.aspect <= 1.6 &&
-    blob.bw >= 10 &&
-    blob.bh >= 10
+    blob.bw >= minMarkerPx &&
+    blob.bh >= minMarkerPx
   )
 }
 
@@ -308,7 +309,7 @@ function fitEdge(imageData, a, b) {
   const dx = b.x - a.x
   const dy = b.y - a.y
   const len = Math.hypot(dx, dy)
-  if (len < 10) return null
+  if (len < 6) return null
 
   const nx = dy / len
   const ny = -dx / len
@@ -490,7 +491,8 @@ function canonicalEdge(corners, k) {
 
 export function detectMiniQrMarkers(imageData, options = {}) {
   const { blobs, threshold } = detectDarkComponents(imageData, options)
-  const candidates = blobs.filter(isRingCandidate).slice(0, options.maxCandidates ?? 60)
+  const minMarkerPx = options.minMarkerPx ?? 10
+  const candidates = blobs.filter((b) => isRingCandidate(b, minMarkerPx)).slice(0, options.maxCandidates ?? 60)
   const detections = []
   const minContrast = options.minContrast ?? 65
 
@@ -499,7 +501,7 @@ export function detectMiniQrMarkers(imageData, options = {}) {
       ? findRectOrientationFast(blob.pixels)
       : findRectOrientation(blob.pixels)
     const width = (rect.width + rect.height) / 2
-    if (width < 10) continue
+    if (width < minMarkerPx) continue
     const corners = options.refineCorners === false ? rect.corners : refineCorners(imageData, rect.corners)
     const sampled = sampleBits(imageData, corners, { minContrast })
     if (!sampled) continue

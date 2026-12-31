@@ -16,6 +16,9 @@ export const DEFAULT_DETECTION_SETTINGS = {
   fastOrientation: true, // PCA + narrow refinement instead of 115-angle sweep
   skipSubpixel: true, // skip 4x fitEdge corner refinement
   maxCandidates: 12, // cap ring candidates processed per frame
+  // Small / distant QR markers
+  minMarkerPx: 6, // minimum marker border width in sample pixels
+  smallQrZoom: 1, // multiplies sample resolution for extra detail on tiny markers
   // LED trigger latency (ESP32-CAM page)
   ledGlowMs: 80,
   rescanDelayMs: 40,
@@ -27,6 +30,8 @@ const LIMITS = {
   detectIntervalMs: [0, 120],
   threshold: [60, 180],
   maxCandidates: [4, 60],
+  minMarkerPx: [4, 20],
+  smallQrZoom: [1, 3],
   ledGlowMs: [40, 400],
   rescanDelayMs: [20, 300],
 }
@@ -76,6 +81,7 @@ export function detectorOptions(settings) {
     refineCorners: !settings.skipSubpixel,
     maxCandidates: settings.maxCandidates,
     stopOnPen: settings.stopOnPen,
+    minMarkerPx: settings.minMarkerPx,
   }
 }
 

@@ -180,6 +180,28 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
               onChange={(maxCandidates) => set({ maxCandidates })}
             />
 
+            <h3 className="settings-group-title">Small QR markers</h3>
+            <SliderRow
+              label="Smallest QR to detect"
+              hint="Lower to catch tiny or distant markers"
+              value={settings.minMarkerPx}
+              min={4}
+              max={20}
+              step={1}
+              display={`${settings.minMarkerPx}px`}
+              onChange={(minMarkerPx) => set({ minMarkerPx })}
+            />
+            <SliderRow
+              label="Small QR detail boost"
+              hint="Multiply sample resolution for tiny markers (slower)"
+              value={settings.smallQrZoom}
+              min={1}
+              max={3}
+              step={0.5}
+              display={`${settings.smallQrZoom}×`}
+              onChange={(smallQrZoom) => set({ smallQrZoom })}
+            />
+
             <h3 className="settings-group-title">LED trigger timing</h3>
             <SliderRow
               label="LED glow duration"

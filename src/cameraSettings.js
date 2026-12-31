@@ -63,15 +63,19 @@ export function cameraRestartKey(camera) {
   })
 }
 
+// Attempt zoom even on browsers that don't advertise zoom in getCapabilities().
+// Returns the effective zoom from getSettings(), or null when unsupported.
 export async function applyCameraZoom(track, zoom) {
-  if (!track || zoom == null) return
+  if (!track || zoom == null) return null
   try {
-    const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : null
-    if (!caps?.zoom) return
-    const value = Math.min(caps.zoom.max, Math.max(caps.zoom.min, zoom))
+    const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : {}
+    let value = zoom
+    if (caps.zoom) value = Math.min(caps.zoom.max, Math.max(caps.zoom.min, zoom))
     await track.applyConstraints({ advanced: [{ zoom: value }] })
+    const settings = typeof track.getSettings === 'function' ? track.getSettings() : {}
+    return typeof settings.zoom === 'number' ? settings.zoom : null
   } catch {
-    // Zoom unsupported on this device/camera: ignore.
+    return null
   }
 }
 

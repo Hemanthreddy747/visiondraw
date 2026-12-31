@@ -81,6 +81,9 @@ function cameraErrorMessage(err) {
   if (err?.name === 'NotReadableError' || err?.name === 'TrackStartError') {
     return 'The camera is already in use by another app or tab.'
   }
+  if (err?.name === 'OverconstrainedError' || err?.name === 'ConstraintNotSatisfiedError') {
+    return 'That camera or resolution could not be opened by this browser. Choose another camera or a lower resolution.'
+  }
   return 'Could not start the camera. Please try again.'
 }
 
@@ -316,11 +319,13 @@ export default function Draw() {
         const video = cameraVideoConstraints(cameraSettingsRef.current, settingsRef.current, { width: 1920, height: 1080 })
         stream = await navigator.mediaDevices.getUserMedia({ video, audio: false })
       } catch (err) {
-        if (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError') {
-          const fallbackVideo = cameraSettingsRef.current.deviceId
-            ? { facingMode: { ideal: 'environment' } }
-            : true
-          stream = await navigator.mediaDevices.getUserMedia({ video: fallbackVideo, audio: false })
+        // Only relax resolution constraints for the default camera; never silently
+        // switch a user-chosen camera back to the default rear camera.
+        if (err?.name === 'OverconstrainedError' && !cameraSettingsRef.current.deviceId) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: cameraSettingsRef.current.facing } },
+            audio: false,
+          })
         } else {
           throw err
         }
@@ -353,9 +358,12 @@ export default function Draw() {
       updateResolution()
 
       const track = stream.getVideoTracks()[0]
-      setCameraCaps(readCameraCapabilities(track))
-      void applyCameraZoom(track, cameraSettingsRef.current.zoom)
-        .then(() => setCameraCaps(readCameraCapabilities(track)))
+      const wantedZoom = cameraSettingsRef.current.zoom
+      void applyCameraZoom(track, wantedZoom).then((applied) => {
+        const next = readCameraCapabilities(track)
+        next.zoomFailed = wantedZoom != null && applied == null
+        setCameraCaps(next)
+      })
       const caps = typeof track?.getCapabilities === 'function' ? track.getCapabilities() : {}
       const modes = caps.focusMode || []
       const canManualFocus = 'focusDistance' in caps || modes.includes('manual')
@@ -794,7 +802,11 @@ export default function Draw() {
       }
     } else {
       const track = streamRef.current?.getVideoTracks?.()[0]
-      void applyCameraZoom(track, cameraSettings.zoom).then(() => setCameraCaps(readCameraCapabilities(track)))
+      void applyCameraZoom(track, cameraSettings.zoom).then((applied) => {
+        const next = readCameraCapabilities(track)
+        next.zoomFailed = cameraSettings.zoom != null && applied == null
+        setCameraCaps(next)
+      })
     }
   }, [cameraSettings, stopCamera])
 

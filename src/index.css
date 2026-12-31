@@ -2042,6 +2042,10 @@ ul {
   display: block;
 }
 
+.live-feed.mirrored {
+  transform: scaleX(-1);
+}
+
 .feed-badge {
   position: absolute;
   top: 16px;
@@ -2632,3 +2636,33 @@ ul {
     padding: 12px;
   }
 }
+
+/* ESP32-CAM LED page */
+.esp-form { display: grid; gap: 14px; }
+.esp-field { display: grid; gap: 6px; font-size: 13px; color: var(--ink); }
+.esp-field span { font-weight: 600; }
+.esp-field input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font: inherit;
+  color: var(--ink);
+}
+.esp-field input:focus { outline: 2px solid rgba(91,92,246,0.25); border-color: #b7b7f0; }
+.esp-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: #ececf5;
+  color: #55556b;
+}
+.esp-status-on { background: #dcfce7; color: #166534; }
+.esp-status-off { background: #f3f4f6; color: #4b5563; }
+.esp-status-sending { background: #fef3c7; color: #92400e; }
+.esp-status-error { background: #fee2e2; color: #b91c1c; }
+.esp-status-disconnected { background: #ececf5; color: #55556b; }

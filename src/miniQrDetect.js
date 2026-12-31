@@ -143,7 +143,12 @@ function detectDarkComponents(imageData) {
       if (x > s.maxX) s.maxX = x
       if (y < s.minY) s.minY = y
       if (y > s.maxY) s.maxY = y
-      if (s.area <= 3000) s.pixels.push(x, y)
+      // Keep a bounded but representative sample for orientation (large markers can have big borders).
+      if (s.area <= 6000) {
+        s.pixels.push(x, y)
+      } else if ((x + y) % 3 === 0) {
+        s.pixels.push(x, y)
+      }
     }
   }
 
@@ -151,6 +156,8 @@ function detectDarkComponents(imageData) {
   for (const s of stats.values()) {
     const bw = s.maxX - s.minX + 1
     const bh = s.maxY - s.minY + 1
+    // If the blob was too large and we didn't keep all pixels, skip (not a marker).
+    if (s.area > 12000 && s.pixels.length < 80) continue
     blobs.push({
       area: s.area,
       bw,
@@ -167,13 +174,13 @@ function detectDarkComponents(imageData) {
 // Ring candidates: square-ish bounding box and ~40% fill (hollow square frame).
 function isRingCandidate(blob) {
   return (
-    blob.area >= 70 &&
-    blob.pixels.length >= 140 &&
-    blob.fill >= 0.26 &&
-    blob.fill <= 0.62 &&
-    blob.aspect <= 1.45 &&
-    blob.bw >= 12 &&
-    blob.bh >= 12
+    blob.area >= 40 &&
+    blob.pixels.length >= 80 &&
+    blob.fill >= 0.2 &&
+    blob.fill <= 0.72 &&
+    blob.aspect <= 1.6 &&
+    blob.bw >= 10 &&
+    blob.bh >= 10
   )
 }
 
@@ -350,7 +357,8 @@ function decodeBits(bits) {
   return { ...best, margin: secondDist - best.dist }
 }
 
-function sampleBits(imageData, corners) {
+function sampleBits(imageData, corners, options = {}) {
+  const minContrast = options.minContrast ?? 65
   const h = solveHomography([
     { x: 0, y: 0, u: corners[0].x, v: corners[0].y },
     { x: 1, y: 0, u: corners[1].x, v: corners[1].y },
@@ -388,7 +396,7 @@ function sampleBits(imageData, corners) {
   const white = whiteSum / whitePts.length
   const black = blackSum / blackPts.length
   const contrast = white - black
-  if (contrast < 65) return null
+  if (contrast < minContrast) return null
   const threshold = (white + black) / 2
 
   let bits = 0
@@ -425,17 +433,18 @@ function canonicalEdge(corners, k) {
   }
 }
 
-export function detectMiniQrMarkers(imageData) {
+export function detectMiniQrMarkers(imageData, options = {}) {
   const { blobs, threshold } = detectDarkComponents(imageData)
   const candidates = blobs.filter(isRingCandidate)
   const detections = []
+  const minContrast = options.minContrast ?? 65
 
   for (const blob of candidates) {
     const rect = findRectOrientation(blob.pixels)
     const width = (rect.width + rect.height) / 2
-    if (width < 14) continue
+    if (width < 10) continue
     const corners = refineCorners(imageData, rect.corners)
-    const sampled = sampleBits(imageData, corners)
+    const sampled = sampleBits(imageData, corners, { minContrast })
     if (!sampled) continue
     const decoded = decodeBits(sampled.bits)
     if (!decoded) continue

@@ -1,0 +1,570 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { navigate } from './router'
+import { detectMiniQrMarkers } from './miniQrDetect'
+
+const DETECT_INTERVAL_MS = 0
+const MAX_SAMPLE_WIDTH = 640
+const LOST_GRACE_MS = 150
+const LED_GLOW_MS = 200
+const RESCAN_DELAY_MS = 180
+
+function CameraIcon() {
+  return (
+    <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z" />
+      <circle cx="12" cy="13" r="3.5" />
+    </svg>
+  )
+}
+
+function cameraErrorMessage(err) {
+  if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+    return 'Camera permission was denied. Allow camera access in your browser settings and try again.'
+  }
+  if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
+    return 'No camera was found on this device.'
+  }
+  if (err?.name === 'NotReadableError' || err?.name === 'TrackStartError') {
+    return 'The camera is already in use by another app or tab.'
+  }
+  return 'Could not start the camera. Please try again.'
+}
+
+function normalizeBaseUrl(value) {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  return withScheme.replace(/\/+$/, '')
+}
+
+async function postLed(baseUrl, on) {
+  const base = normalizeBaseUrl(baseUrl)
+  if (!base) throw new Error('Set the ESP32-CAM address first.')
+  const url = `${base}/led?on=${on ? 1 : 0}`
+  const res = await fetch(url, { method: 'GET', mode: 'cors', cache: 'no-store' })
+  if (!res.ok) throw new Error(`ESP32 responded with ${res.status}`)
+  return res
+}
+
+export default function EspCam() {
+  const videoRef = useRef(null)
+  const overlayRef = useRef(null)
+  const streamRef = useRef(null)
+  const sampleCanvasRef = useRef(null)
+  const rafRef = useRef(null)
+  const startSeqRef = useRef(0)
+  const inFlightRef = useRef(false)
+  const lastSampleRef = useRef(0)
+  const lastSeenPenRef = useRef(0)
+  const penDetectedRef = useRef(false)
+  const lastUiUpdateRef = useRef(0)
+  const inTargetRef = useRef(false)
+  const pulsingRef = useRef(false)
+  const scanPausedRef = useRef(false)
+  const pulseTimersRef = useRef([])
+  const ledWantedRef = useRef(false)
+  const ledSentRef = useRef(null)
+  const ledBusyRef = useRef(false)
+  const espBaseRef = useRef('http://192.168.4.1')
+  const autoLedRef = useRef(true)
+  const syncLedRef = useRef(null)
+
+  const [status, setStatus] = useState('idle')
+  const [error, setError] = useState('')
+  const [espBase, setEspBase] = useState('http://192.168.4.1')
+  const [espStatus, setEspStatus] = useState('disconnected') // disconnected | sending | on | off | error
+  const [espNote, setEspNote] = useState('Not connected. Connect your laptop to the ESP32-CAM WiFi, then use its IP (default 192.168.4.1).')
+  const [penDetected, setPenDetected] = useState(false)
+  const [lastSeenAt, setLastSeenAt] = useState(null)
+  const [autoLed, setAutoLed] = useState(true)
+  const [ledWanted, setLedWantedState] = useState(false)
+  const [debug, setDebug] = useState({ candidateCount: 0, detections: 0, pen: false, inTarget: false, w: 0, h: 0, decodedValues: '' })
+
+  useEffect(() => { espBaseRef.current = espBase }, [espBase])
+  useEffect(() => { autoLedRef.current = autoLed }, [autoLed])
+
+  const syncLed = useCallback(async (wanted, reason = '') => {
+    const base = espBaseRef.current
+    if (!normalizeBaseUrl(base)) {
+      setEspStatus('error')
+      setEspNote('Enter the ESP32-CAM base URL (for example http://192.168.4.1).')
+      return
+    }
+    if (ledBusyRef.current) return
+    if (ledSentRef.current === wanted) return
+    ledBusyRef.current = true
+    setEspStatus('sending')
+    try {
+      await postLed(base, wanted)
+      ledSentRef.current = wanted
+      setEspStatus(wanted ? 'on' : 'off')
+      setEspNote(wanted ? `LED ON (GPIO 4)${reason ? ` - ${reason}` : ''}` : `LED OFF${reason ? ` - ${reason}` : ''}`)
+    } catch (err) {
+      ledSentRef.current = null
+      setEspStatus('error')
+      const msg = err instanceof Error ? err.message : 'Could not reach ESP32-CAM.'
+      setEspNote(
+        `${msg}. Make sure the laptop is connected to the ESP32-CAM WiFi and the address is correct. ` +
+        `If this page is served over HTTPS, the browser may block HTTP requests to the ESP32 (use local http://localhost).`,
+      )
+    } finally {
+      ledBusyRef.current = false
+      // If desired state changed while request was in flight, follow up immediately.
+      if (ledWantedRef.current !== wanted) {
+        const next = ledWantedRef.current
+        void syncLedRef.current?.(next, 'sync')
+      }
+    }
+  }, [])
+
+  useEffect(() => { syncLedRef.current = syncLed }, [syncLed])
+
+  const setLedWanted = useCallback((wanted, reason) => {
+    if (ledWantedRef.current !== wanted) {
+      ledWantedRef.current = wanted
+      setLedWantedState(wanted)
+    }
+    void syncLed(wanted, reason)
+  }, [syncLed])
+
+  const clearPulse = useCallback(() => {
+    pulseTimersRef.current.forEach((id) => clearTimeout(id))
+    pulseTimersRef.current = []
+    pulsingRef.current = false
+    scanPausedRef.current = false
+  }, [])
+
+  // LED on for LED_GLOW_MS; scanning resumes RESCAN_DELAY_MS after LED glow starts.
+  const startPulse = useCallback(() => {
+    clearPulse()
+    pulsingRef.current = true
+    scanPausedRef.current = true
+    if (ledWantedRef.current !== true) {
+      ledWantedRef.current = true
+      setLedWantedState(true)
+    }
+    void syncLed(true, 'pen QR in circle')
+
+    const resumeTimer = setTimeout(() => {
+      scanPausedRef.current = false
+      pulseTimersRef.current = pulseTimersRef.current.filter((id) => id !== resumeTimer)
+    }, RESCAN_DELAY_MS)
+
+    const offTimer = setTimeout(() => {
+      pulseTimersRef.current = []
+      if (autoLedRef.current) {
+        if (ledWantedRef.current !== false) {
+          ledWantedRef.current = false
+          setLedWantedState(false)
+        }
+        void syncLed(false, 'pulse complete')
+      }
+      pulsingRef.current = false
+    }, LED_GLOW_MS)
+
+    pulseTimersRef.current = [resumeTimer, offTimer]
+  }, [clearPulse, syncLed])
+
+  const stopCamera = useCallback(() => {
+    startSeqRef.current += 1
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop())
+      streamRef.current = null
+    }
+    if (videoRef.current) videoRef.current.srcObject = null
+    inFlightRef.current = false
+    lastSeenPenRef.current = 0
+    penDetectedRef.current = false
+    inTargetRef.current = false
+    clearPulse()
+    setPenDetected(false)
+    setStatus('idle')
+  }, [clearPulse])
+
+  const startCamera = useCallback(async () => {
+    const seq = ++startSeqRef.current
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setError(
+        `Camera access needs a secure context (HTTPS or localhost). You are on "${window.location.origin}". Open this page on localhost or over HTTPS.`,
+      )
+      setStatus('error')
+      return
+    }
+    setError('')
+    setStatus('starting')
+    try {
+      let stream
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        })
+      } catch (err) {
+        if (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError') {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+        } else {
+          throw err
+        }
+      }
+      if (seq !== startSeqRef.current) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
+      const video = videoRef.current
+      if (!video) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
+      streamRef.current = stream
+      video.srcObject = stream
+      await video.play()
+      if (seq !== startSeqRef.current) return
+      setStatus('live')
+
+      const render = () => {
+        const overlay = overlayRef.current
+        const v = videoRef.current
+        if (overlay && v && v.videoWidth && v.videoHeight) {
+          const rect = v.getBoundingClientRect()
+          const dpr = window.devicePixelRatio || 1
+          const w = Math.round(rect.width * dpr)
+          const h = Math.round(rect.height * dpr)
+          if (overlay.width !== w || overlay.height !== h) {
+            overlay.width = w
+            overlay.height = h
+          }
+          const ctx = overlay.getContext('2d')
+          ctx.clearRect(0, 0, w, h)
+
+          // Target circle: LED glows only when pen QR center is inside this circle.
+          const target = { x: w * 0.5, y: h * 0.5, r: Math.min(w, h) * 0.16 }
+          overlay._targetCircle = target
+          const det = overlay._penBox
+          const inside = Boolean(det && det.inTarget)
+
+          ctx.save()
+          ctx.strokeStyle = inside ? '#22c55e' : 'rgba(255,255,255,0.92)'
+          ctx.lineWidth = 3 * dpr
+          ctx.setLineDash([10 * dpr, 8 * dpr])
+          ctx.beginPath()
+          ctx.arc(target.x, target.y, target.r, 0, Math.PI * 2)
+          ctx.stroke()
+          ctx.setLineDash([])
+          ctx.fillStyle = inside ? 'rgba(34,197,94,0.12)' : 'rgba(255,255,255,0.05)'
+          ctx.fill()
+          ctx.strokeStyle = inside ? '#22c55e' : 'rgba(255,255,255,0.85)'
+          ctx.lineWidth = 2 * dpr
+          ctx.beginPath()
+          ctx.moveTo(target.x - 10 * dpr, target.y)
+          ctx.lineTo(target.x + 10 * dpr, target.y)
+          ctx.moveTo(target.x, target.y - 10 * dpr)
+          ctx.lineTo(target.x, target.y + 10 * dpr)
+          ctx.stroke()
+          ctx.fillStyle = inside ? '#22c55e' : '#ffffff'
+          ctx.font = `700 ${13 * dpr}px Inter, system-ui, sans-serif`
+          ctx.textAlign = 'center'
+          ctx.fillText(inside ? 'QR IN CIRCLE - LED ON' : 'Place PEN QR inside circle', target.x, target.y - target.r - 12 * dpr)
+          ctx.textAlign = 'start'
+          ctx.restore()
+
+          if (det) {
+            const sx = w / v.videoWidth
+            const sy = h / v.videoHeight
+            // Video is mirrored (scaleX(-1)), so flip x to align the box with what is shown.
+            const toX = (x) => w - x * sx
+            ctx.save()
+            ctx.strokeStyle = inside ? '#22c55e' : '#f59e0b'
+            ctx.lineWidth = 3 * dpr
+            ctx.shadowColor = inside ? '#22c55e' : '#f59e0b'
+            ctx.shadowBlur = 18 * dpr
+            ctx.beginPath()
+            det.corners.forEach((p, i) => {
+              const x = toX(p.x)
+              const y = p.y * sy
+              if (i === 0) ctx.moveTo(x, y)
+              else ctx.lineTo(x, y)
+            })
+            ctx.closePath()
+            ctx.stroke()
+            ctx.shadowBlur = 0
+            ctx.fillStyle = inside ? '#22c55e' : '#f59e0b'
+            ctx.font = `700 ${14 * dpr}px Inter, system-ui, sans-serif`
+            ctx.fillText(inside ? 'PEN QR (IN TARGET)' : 'PEN QR (move to circle)', toX(det.corners[0].x), det.corners[0].y * sy - 8 * dpr)
+            ctx.restore()
+          }
+
+          const dbg = overlay._debug
+          if (dbg) {
+            ctx.save()
+            ctx.fillStyle = 'rgba(17,17,27,0.72)'
+            ctx.fillRect(10 * dpr, 10 * dpr, 300 * dpr, 56 * dpr)
+            ctx.fillStyle = '#fff'
+            ctx.font = `${12 * dpr}px ui-monospace, Consolas, monospace`
+            ctx.fillText(`candidates: ${dbg.candidateCount}  decoded: ${dbg.detections}  pen: ${dbg.pen ? 'YES' : 'no'}`, 18 * dpr, 30 * dpr)
+            ctx.fillText(`sample: ${dbg.w}x${dbg.h}  inCircle: ${dbg.inTarget ? 'YES' : 'no'}  seen:[${dbg.decodedValues || '-'}]`, 18 * dpr, 50 * dpr)
+            ctx.restore()
+          }
+        }
+      }
+
+      const detect = async () => {
+        if (inFlightRef.current || scanPausedRef.current) return
+        const v = videoRef.current
+        if (!v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return
+        inFlightRef.current = true
+        try {
+          if (!sampleCanvasRef.current) sampleCanvasRef.current = document.createElement('canvas')
+          const canvas = sampleCanvasRef.current
+          const scale = Math.min(1, MAX_SAMPLE_WIDTH / v.videoWidth)
+          canvas.width = Math.round(v.videoWidth * scale)
+          canvas.height = Math.round(v.videoHeight * scale)
+          const ctx = canvas.getContext('2d', { willReadFrequently: true })
+          ctx.drawImage(v, 0, 0, canvas.width, canvas.height)
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+          const { detections, candidateCount } = detectMiniQrMarkers(imageData, { minContrast: 25 })
+          const invScale = 1 / scale
+          const pen = detections.find((d) => d.isPen || d.value === 'P')
+          const overlay = overlayRef.current
+          const nowMs = performance.now()
+
+          // Target circle in VIDEO coordinates (same proportions as render circle).
+          const target = { x: v.videoWidth * 0.5, y: v.videoHeight * 0.5, r: Math.min(v.videoWidth, v.videoHeight) * 0.16 }
+          const penCenterVideo = pen ? { x: pen.centerPx.x * invScale, y: pen.centerPx.y * invScale } : null
+          const inTarget = Boolean(penCenterVideo && Math.hypot(penCenterVideo.x - target.x, penCenterVideo.y - target.y) <= target.r)
+          inTargetRef.current = inTarget
+
+          // Throttle React UI updates; keep detection + LED loop fast.
+          if (nowMs - lastUiUpdateRef.current > 200) {
+            lastUiUpdateRef.current = nowMs
+            const decodedValues = detections.map((d) => d.value).join(',')
+            const dbg = { candidateCount, detections: detections.length, pen: Boolean(pen), inTarget, w: canvas.width, h: canvas.height, decodedValues }
+            if (overlay) overlay._debug = dbg
+            setDebug(dbg)
+            if (pen) setLastSeenAt(new Date())
+          } else if (overlay) {
+            const dbg = overlay._debug || (overlay._debug = { candidateCount: 0, detections: 0, pen: false, inTarget: false, w: canvas.width, h: canvas.height, decodedValues: '' })
+            dbg.candidateCount = candidateCount
+            dbg.detections = detections.length
+            dbg.pen = Boolean(pen)
+            dbg.inTarget = inTarget
+            dbg.w = canvas.width
+            dbg.h = canvas.height
+          }
+
+          if (pen) {
+            lastSeenPenRef.current = nowMs
+            if (!penDetectedRef.current) {
+              penDetectedRef.current = true
+              setPenDetected(true)
+            }
+            if (overlay) {
+              overlay._penBox = {
+                corners: pen.corners.map((p) => ({ x: p.x * invScale, y: p.y * invScale })),
+                inTarget,
+              }
+            }
+            if (autoLedRef.current && !pulsingRef.current) {
+              // Pulse LED 200ms when pen QR is inside the circle; pause scanning 180ms.
+              if (inTarget) {
+                startPulse()
+              } else if (ledSentRef.current !== false) {
+                setLedWanted(false, 'pen QR outside circle')
+              } else {
+                ledWantedRef.current = false
+                setLedWantedState(false)
+              }
+            }
+          } else {
+            if (overlay) overlay._penBox = null
+            const since = nowMs - lastSeenPenRef.current
+            if (lastSeenPenRef.current > 0 && since > LOST_GRACE_MS) {
+              if (penDetectedRef.current) {
+                penDetectedRef.current = false
+                setPenDetected(false)
+              }
+              if (autoLedRef.current && !pulsingRef.current) {
+                if (ledWantedRef.current !== false) {
+                  ledWantedRef.current = false
+                  setLedWantedState(false)
+                }
+                if (ledSentRef.current !== false) void syncLed(false, 'pen QR lost')
+              }
+            } else if (lastSeenPenRef.current === 0 && penDetectedRef.current) {
+              penDetectedRef.current = false
+              setPenDetected(false)
+            }
+          }
+        } catch {
+          // ignore bad frame
+        } finally {
+          inFlightRef.current = false
+        }
+      }
+
+      const loop = async (now) => {
+        if (seq !== startSeqRef.current || !streamRef.current) return
+        if (!inFlightRef.current && now - lastSampleRef.current >= DETECT_INTERVAL_MS) {
+          lastSampleRef.current = now
+          detect()
+        }
+        render()
+        rafRef.current = requestAnimationFrame(loop)
+      }
+      rafRef.current = requestAnimationFrame(loop)
+    } catch (err) {
+      if (seq !== startSeqRef.current) return
+      stopCamera()
+      setError(cameraErrorMessage(err))
+      setStatus('error')
+    }
+  }, [setLedWanted, startPulse, stopCamera, syncLed])
+
+  useEffect(() => () => {
+    stopCamera()
+  }, [stopCamera])
+
+  // When auto mode is turned on, sync LED to whether the pen QR is inside the circle.
+  useEffect(() => {
+    if (!autoLed || pulsingRef.current) return
+    if (penDetectedRef.current && inTargetRef.current) startPulse()
+    else setLedWanted(false, 'auto mode enabled')
+  }, [autoLed, setLedWanted, startPulse])
+
+  const handleManualLed = async (on) => {
+    setAutoLed(false)
+    clearPulse()
+    setLedWanted(on, 'manual')
+  }
+
+  const isLive = status === 'live'
+
+  return (
+    <div className="draw-page">
+      <header className="header">
+        <div className="container">
+          <nav className="nav" aria-label="Main navigation">
+            <a className="brand" href="#/" onClick={(e) => { e.preventDefault(); navigate('/') }}>
+              <span className="brand-mark" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                  <path d="M6 17.5C8 10.5 11.5 6.5 19 4.5C16.8 12.5 13.2 16.5 6 17.5Z" fill="white" />
+                  <circle cx="17" cy="6.5" r="1.8" fill="white" />
+                </svg>
+              </span>
+              VisionDraw
+            </a>
+            <div className="nav-links">
+              <a href="#/" onClick={(e) => { e.preventDefault(); navigate('/') }}>Home</a>
+              <a href="#/draw" onClick={(e) => { e.preventDefault(); navigate('/draw') }}>Draw</a>
+              <a href="#/esp-cam" className="nav-active" aria-current="page">ESP32 Cam</a>
+            </div>
+            <div className="nav-actions">
+              <a className="btn btn-primary" href="#/" onClick={(e) => { e.preventDefault(); navigate('/') }}>Back to home</a>
+            </div>
+          </nav>
+        </div>
+      </header>
+
+      <main className="draw-live-main">
+        <div className={`camera-stage${isLive ? ' live' : ''}`}>
+          <video ref={videoRef} className="live-feed mirrored" playsInline muted autoPlay aria-label="Live camera footage" />
+          <canvas ref={overlayRef} className="scan-overlay" aria-hidden="true" />
+          {isLive && (
+            <div className="feed-badge" aria-live="polite">
+              <span className="feed-live-dot" style={{ background: penDetected ? '#22c55e' : '#f59e0b', boxShadow: penDetected ? '0 0 0 4px rgba(34,197,94,0.22)' : '0 0 0 4px rgba(245,158,11,0.22)' }} />
+{penDetected ? (debug.inTarget ? 'Pen QR in target circle' : 'Pen QR detected - move into circle') : 'Scanning for pen QR...'}
+            </div>
+          )}
+          {!isLive && (
+            <div className="camera-placeholder">
+              <CameraIcon />
+              <h1>{status === 'starting' ? 'Opening camera...' : 'ESP32-CAM LED control'}</h1>
+              <p>
+                {status === 'starting'
+                  ? 'Allow camera access when your browser asks.'
+                  : 'Place the pen QR code inside the target circle to turn the ESP32-CAM onboard white LED (GPIO 4) on.'}
+              </p>
+              {status !== 'starting' && (
+                <button type="button" className="btn btn-primary btn-lg" onClick={startCamera}>
+                  Enable camera
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {error && <p className="draw-error" role="alert">{error}</p>}
+
+        <section className="draw-controls" aria-label="ESP32 controls" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))' }}>
+          <div className="control-card">
+            <div className="control-head">
+              <h2>ESP32-CAM connection</h2>
+              <span className={`esp-status-pill esp-status-${espStatus}`}>
+                {espStatus === 'on' ? 'LED ON' : espStatus === 'off' ? 'LED OFF' : espStatus === 'sending' ? 'Sending...' : espStatus === 'error' ? 'Error' : 'Disconnected'}
+              </span>
+            </div>
+            <div className="esp-form">
+              <label className="esp-field">
+                <span>ESP32-CAM base URL</span>
+                <input
+                  type="text"
+                  value={espBase}
+                  onChange={(e) => { setEspBase(e.target.value); ledSentRef.current = null; }}
+                  placeholder="http://192.168.4.1"
+                  spellCheck={false}
+                />
+              </label>
+              <p className="control-hint">
+                Connect this laptop to the ESP32-CAM WiFi access point (name starts with <code>VisionDraw-ESP32</code>), then keep the default address <code>http://192.168.4.1</code>.
+              </p>
+              <div className="dot-actions">
+                <button type="button" className="btn btn-secondary" onClick={() => { ledSentRef.current = null; syncLed(ledWantedRef.current, 'test'); }} disabled={status === 'starting'}>
+                  Test / reconnect
+                </button>
+                <button type="button" className="btn btn-primary" onClick={() => handleManualLed(true)}>LED ON</button>
+                <button type="button" className="btn btn-secondary" onClick={() => handleManualLed(false)}>LED OFF</button>
+              </div>
+              <p className="control-hint" aria-live="polite"><strong>Status:</strong> {espNote}</p>
+            </div>
+          </div>
+
+          <div className="control-card">
+            <div className="control-head">
+              <h2>Pen QR detection</h2>
+            </div>
+            <div className="guidance-settings">
+              <label className="control-check">
+                <input type="checkbox" checked={autoLed} onChange={(e) => setAutoLed(e.target.checked)} />
+                Auto LED (on only when pen QR is inside the circle)
+              </label>
+              <div className="dot-stats">
+                <span>Camera: <strong>{status}</strong></span>
+                <span>Pen QR: <strong style={{ color: penDetected ? '#16a34a' : undefined }}>{penDetected ? (debug.inTarget ? 'IN CIRCLE' : 'outside circle') : 'not visible'}</strong></span>
+                <span>LED wanted: <strong>{ledWanted ? 'ON' : 'OFF'}</strong></span>
+              </div>
+              <p className="control-hint">
+                {lastSeenAt ? `Last seen: ${lastSeenAt.toLocaleTimeString()}` : 'Show the VisionDraw pen QR marker (ID P) to the camera.'}
+              </p>
+              <p className="control-hint">
+                Place the pen QR <strong>inside the white circle</strong> on the camera view to turn the LED on.
+              </p>
+              <p className="control-hint">
+                Debug: candidates=<strong>{debug.candidateCount}</strong>, decoded=<strong>{debug.detections}</strong>, seen=[<strong>{debug.decodedValues || '-'}</strong>], pen=<strong>{debug.pen ? 'YES' : 'no'}</strong>, inCircle=<strong>{debug.inTarget ? 'YES' : 'no'}</strong>, sample={debug.w}x{debug.h}.
+              </p>
+              <div className="dot-actions">
+                <button type="button" className="btn btn-primary" onClick={startCamera} disabled={status === 'live' || status === 'starting'}>Start camera</button>
+                <button type="button" className="btn btn-secondary" onClick={stopCamera} disabled={status !== 'live' && status !== 'starting'}>Stop camera</button>
+              </div>
+              <p className="control-hint">
+                Tip: use good lighting and keep the pen QR flat. You can print/download the pen marker from the <a href="#/draw" onClick={(e) => { e.preventDefault(); navigate('/draw') }} style={{ color: 'var(--accent)', fontWeight: 600 }}>Draw page</a>.
+              </p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  )
+}

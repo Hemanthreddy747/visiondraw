@@ -9,6 +9,7 @@ const navItems = [
   { label: 'Pricing', href: '#pricing' },
   { label: 'FAQ', href: '#faq' },
   { label: 'Draw', href: '/draw', isRoute: true },
+  { label: 'ESP32 Cam', href: '/esp-cam', isRoute: true },
 ]
 
 const features = [

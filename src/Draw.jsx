@@ -925,6 +925,9 @@ export default function Draw() {
               <a href="#/draw" className="nav-active" aria-current="page">
                 Draw
               </a>
+              <a href="#/esp-cam" onClick={(event) => { event.preventDefault(); navigate('/esp-cam') }}>
+                ESP32 Cam
+              </a>
             </div>
             <div className="nav-actions">
               <a
@@ -957,7 +960,7 @@ export default function Draw() {
           {!isLive && (
             <div className="camera-placeholder">
               <CameraIcon />
-              <h1>{status === 'starting' ? 'Opening camera…' : 'Live camera'}</h1>
+              <h1>{status === 'starting' ? 'Opening camera...' : 'Live camera'}</h1>
               <p>
                 {status === 'starting'
                   ? 'Allow camera access when your browser asks.'

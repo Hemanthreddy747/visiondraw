@@ -26,6 +26,8 @@ import {
 import { detectMiniQrMarkers, markerAngleDeg } from './miniQrDetect'
 import { applyHomography, invertHomography, localMmPerPixel, rotatePoint, smoothAngle, smoothPoint, solveHomography } from './geometry'
 import DetectionSettings from './DetectionSettingsModal'
+import CameraPicker from './CameraPicker'
+import { cameraVideoConstraints, loadCameraSettings, saveCameraSettings } from './cameraSettings'
 import { clampRoi, detectorOptions, loadDetectionSettings, saveDetectionSettings } from './detectionSettings'
 
 const FOCUS_DEBOUNCE_MS = 90
@@ -193,11 +195,17 @@ export default function Draw() {
   const [pdfBusy, setPdfBusy] = useState(false)
   const [settings, setSettings] = useState(loadDetectionSettings)
   const settingsRef = useRef(settings)
+  const [cameraSettings, setCameraSettings] = useState(loadCameraSettings)
+  const cameraSettingsRef = useRef(cameraSettings)
+  const statusRef = useRef(status)
   const handleSettingsChange = useCallback((patch) => {
     setSettings((prev) => ({ ...prev, ...patch }))
   }, [])
   const handleSettingsReset = useCallback((next) => {
     setSettings(next)
+  }, [])
+  const handleCameraChange = useCallback((patch) => {
+    setCameraSettings((prev) => ({ ...prev, ...patch }))
   }, [])
   const [hud, setHud] = useState({
     refCount: 0,
@@ -210,6 +218,7 @@ export default function Draw() {
     totalDots: 0,
   })
 
+  useEffect(() => { statusRef.current = status }, [status])
   useEffect(() => {
     settingsRef.current = settings
     saveDetectionSettings(settings)
@@ -302,18 +311,14 @@ export default function Draw() {
     try {
       let stream
       try {
-        const lowRes = settingsRef.current.lowerCameraRes
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: 'environment' },
-            width: { ideal: lowRes ? 640 : 1920 },
-            height: { ideal: lowRes ? 480 : 1080 },
-          },
-          audio: false,
-        })
+        const video = cameraVideoConstraints(cameraSettingsRef.current, settingsRef.current, { width: 1920, height: 1080 })
+        stream = await navigator.mediaDevices.getUserMedia({ video, audio: false })
       } catch (err) {
         if (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError') {
-          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+          const fallbackVideo = cameraSettingsRef.current.deviceId
+            ? { facingMode: { ideal: 'environment' } }
+            : true
+          stream = await navigator.mediaDevices.getUserMedia({ video: fallbackVideo, audio: false })
         } else {
           throw err
         }
@@ -768,6 +773,23 @@ export default function Draw() {
     return () => stopCamera()
   }, [startCamera, stopCamera])
 
+  // Restart the stream immediately when a different camera or resolution is chosen.
+  const startCameraRef = useRef(startCamera)
+  useEffect(() => { startCameraRef.current = startCamera }, [startCamera])
+  const cameraKeyRef = useRef(JSON.stringify(cameraSettings))
+  useEffect(() => {
+    cameraSettingsRef.current = cameraSettings
+    saveCameraSettings(cameraSettings)
+    const key = JSON.stringify(cameraSettings)
+    if (key !== cameraKeyRef.current) {
+      cameraKeyRef.current = key
+      if (statusRef.current === 'live') {
+        stopCamera()
+        startCameraRef.current()
+      }
+    }
+  }, [cameraSettings, stopCamera])
+
   const applyFocus = useCallback(async (mode, distance, seq) => {
     const track = streamRef.current?.getVideoTracks?.()[0]
     if (!track) return
@@ -1015,6 +1037,12 @@ export default function Draw() {
             {error}
           </p>
         )}
+
+        <CameraPicker
+          settings={cameraSettings}
+          onChange={handleCameraChange}
+          active={isLive}
+        />
 
         <div className="focus-bar" role="group" aria-label="Manual focus adjustment bar">
           <div className="focus-bar-label">

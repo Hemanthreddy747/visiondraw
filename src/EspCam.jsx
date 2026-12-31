@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { navigate } from './router'
 import { detectMiniQrMarkers } from './miniQrDetect'
 import DetectionSettings from './DetectionSettingsModal'
+import CameraPicker from './CameraPicker'
+import { cameraVideoConstraints, loadCameraSettings, saveCameraSettings } from './cameraSettings'
 import { clampRoi, detectorOptions, loadDetectionSettings, saveDetectionSettings } from './detectionSettings'
 
 const LOST_GRACE_MS = 150
@@ -80,9 +82,13 @@ export default function EspCam() {
   const [videoAspect, setVideoAspect] = useState(null)
   const [settings, setSettings] = useState(loadDetectionSettings)
   const settingsRef = useRef(settings)
+  const [cameraSettings, setCameraSettings] = useState(loadCameraSettings)
+  const cameraSettingsRef = useRef(cameraSettings)
+  const statusRef = useRef(status)
 
   useEffect(() => { espBaseRef.current = espBase }, [espBase])
   useEffect(() => { autoLedRef.current = autoLed }, [autoLed])
+  useEffect(() => { statusRef.current = status }, [status])
   useEffect(() => {
     settingsRef.current = settings
     saveDetectionSettings(settings)
@@ -93,6 +99,9 @@ export default function EspCam() {
   }, [])
   const handleSettingsReset = useCallback((next) => {
     setSettings(next)
+  }, [])
+  const handleCameraChange = useCallback((patch) => {
+    setCameraSettings((prev) => ({ ...prev, ...patch }))
   }, [])
 
   const syncLed = useCallback(async (wanted, reason = '') => {
@@ -217,18 +226,14 @@ export default function EspCam() {
     try {
       let stream
       try {
-        const lowRes = settingsRef.current.lowerCameraRes
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: 'environment' },
-            width: { ideal: lowRes ? 640 : 1280 },
-            height: { ideal: lowRes ? 480 : 720 },
-          },
-          audio: false,
-        })
+        const video = cameraVideoConstraints(cameraSettingsRef.current, settingsRef.current)
+        stream = await navigator.mediaDevices.getUserMedia({ video, audio: false })
       } catch (err) {
         if (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError') {
-          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+          const fallbackVideo = cameraSettingsRef.current.deviceId
+            ? { facingMode: { ideal: 'environment' } }
+            : true
+          stream = await navigator.mediaDevices.getUserMedia({ video: fallbackVideo, audio: false })
         } else {
           throw err
         }
@@ -478,6 +483,23 @@ export default function EspCam() {
     stopCamera()
   }, [stopCamera])
 
+  // Restart the stream immediately when a different camera or resolution is chosen.
+  const startCameraRef = useRef(startCamera)
+  useEffect(() => { startCameraRef.current = startCamera }, [startCamera])
+  const cameraKeyRef = useRef(JSON.stringify(cameraSettings))
+  useEffect(() => {
+    cameraSettingsRef.current = cameraSettings
+    saveCameraSettings(cameraSettings)
+    const key = JSON.stringify(cameraSettings)
+    if (key !== cameraKeyRef.current) {
+      cameraKeyRef.current = key
+      if (statusRef.current === 'live') {
+        stopCamera()
+        startCameraRef.current()
+      }
+    }
+  }, [cameraSettings, stopCamera])
+
   // When auto mode is turned on, sync LED to whether the pen QR is inside the circle.
   useEffect(() => {
     if (!autoLed || pulsingRef.current) return
@@ -561,6 +583,12 @@ export default function EspCam() {
         </div>
 
         {error && <p className="draw-error" role="alert">{error}</p>}
+
+        <CameraPicker
+          settings={cameraSettings}
+          onChange={handleCameraChange}
+          active={isLive}
+        />
 
         <section className="draw-controls" aria-label="ESP32 controls" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))' }}>
           <div className="control-card">

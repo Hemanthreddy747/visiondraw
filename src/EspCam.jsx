@@ -229,10 +229,12 @@ export default function EspCam() {
         const overlay = overlayRef.current
         const v = videoRef.current
         if (overlay && v && v.videoWidth && v.videoHeight) {
-          const rect = v.getBoundingClientRect()
+          const videoRect = v.getBoundingClientRect()
+          const overlayRect = overlay.getBoundingClientRect()
           const dpr = window.devicePixelRatio || 1
-          const w = Math.round(rect.width * dpr)
-          const h = Math.round(rect.height * dpr)
+          const w = Math.round(overlayRect.width * dpr)
+          const h = Math.round(overlayRect.height * dpr)
+          if (!w || !h || !videoRect.width || !videoRect.height) return
           if (overlay.width !== w || overlay.height !== h) {
             overlay.width = w
             overlay.height = h
@@ -240,8 +242,24 @@ export default function EspCam() {
           const ctx = overlay.getContext('2d')
           ctx.clearRect(0, 0, w, h)
 
+          // Uniform (true-scale) mapping from native video pixels to overlay pixels.
+          // Handles any letterbox offset and never mirrors or stretches the footage.
+          const scale = Math.min(
+            (videoRect.width * dpr) / v.videoWidth,
+            (videoRect.height * dpr) / v.videoHeight,
+          )
+          const offsetX = (videoRect.left - overlayRect.left) * dpr + (videoRect.width * dpr - v.videoWidth * scale) / 2
+          const offsetY = (videoRect.top - overlayRect.top) * dpr + (videoRect.height * dpr - v.videoHeight * scale) / 2
+          const toX = (x) => offsetX + x * scale
+          const toY = (y) => offsetY + y * scale
+
           // Target circle: LED glows only when pen QR center is inside this circle.
-          const target = { x: w * 0.5, y: h * 0.5, r: Math.min(w, h) * 0.16 }
+          // Derived in video coordinates to match the detection target exactly.
+          const target = {
+            x: toX(v.videoWidth * 0.5),
+            y: toY(v.videoHeight * 0.5),
+            r: Math.min(v.videoWidth, v.videoHeight) * 0.16 * scale,
+          }
           overlay._targetCircle = target
           const det = overlay._penBox
           const inside = Boolean(det && det.inTarget)
@@ -272,10 +290,6 @@ export default function EspCam() {
           ctx.restore()
 
           if (det) {
-            const sx = w / v.videoWidth
-            const sy = h / v.videoHeight
-            // Video is mirrored (scaleX(-1)), so flip x to align the box with what is shown.
-            const toX = (x) => w - x * sx
             ctx.save()
             ctx.strokeStyle = inside ? '#22c55e' : '#f59e0b'
             ctx.lineWidth = 3 * dpr
@@ -284,7 +298,7 @@ export default function EspCam() {
             ctx.beginPath()
             det.corners.forEach((p, i) => {
               const x = toX(p.x)
-              const y = p.y * sy
+              const y = toY(p.y)
               if (i === 0) ctx.moveTo(x, y)
               else ctx.lineTo(x, y)
             })
@@ -293,7 +307,7 @@ export default function EspCam() {
             ctx.shadowBlur = 0
             ctx.fillStyle = inside ? '#22c55e' : '#f59e0b'
             ctx.font = `700 ${14 * dpr}px Inter, system-ui, sans-serif`
-            ctx.fillText(inside ? 'PEN QR (IN TARGET)' : 'PEN QR (move to circle)', toX(det.corners[0].x), det.corners[0].y * sy - 8 * dpr)
+            ctx.fillText(inside ? 'PEN QR (IN TARGET)' : 'PEN QR (move to circle)', toX(det.corners[0].x), toY(det.corners[0].y) - 8 * dpr)
             ctx.restore()
           }
 
@@ -470,7 +484,7 @@ export default function EspCam() {
 
       <main className="draw-live-main">
         <div className={`camera-stage${isLive ? ' live' : ''}`}>
-          <video ref={videoRef} className="live-feed mirrored" playsInline muted autoPlay aria-label="Live camera footage" />
+          <video ref={videoRef} className="live-feed" playsInline muted autoPlay aria-label="Live camera footage" />
           <canvas ref={overlayRef} className="scan-overlay" aria-hidden="true" />
           {isLive && (
             <div className="feed-badge" aria-live="polite">

@@ -2029,21 +2029,22 @@ ul {
 
 .camera-stage.live {
   aspect-ratio: auto;
-  min-height: 240px;
+  min-height: 0;
+  width: fit-content;
+  max-width: 100%;
+  margin: 16px auto;
 }
 
 .live-feed {
   display: none;
-  width: 100%;
-  height: auto;
 }
 
 .camera-stage.live .live-feed {
   display: block;
-}
-
-.live-feed.mirrored {
-  transform: scaleX(-1);
+  width: auto;
+  height: auto;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100svh - 72px);
 }
 
 .feed-badge {

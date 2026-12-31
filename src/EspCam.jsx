@@ -79,6 +79,7 @@ export default function EspCam() {
   const [autoLed, setAutoLed] = useState(true)
   const [ledWanted, setLedWantedState] = useState(false)
   const [debug, setDebug] = useState({ candidateCount: 0, detections: 0, pen: false, inTarget: false, w: 0, h: 0, decodedValues: '' })
+  const [videoAspect, setVideoAspect] = useState(null)
 
   useEffect(() => { espBaseRef.current = espBase }, [espBase])
   useEffect(() => { autoLedRef.current = autoLed }, [autoLed])
@@ -182,6 +183,7 @@ export default function EspCam() {
     inTargetRef.current = false
     clearPulse()
     setPenDetected(false)
+    setVideoAspect(null)
     setStatus('idle')
   }, [clearPulse])
 
@@ -223,6 +225,9 @@ export default function EspCam() {
       video.srcObject = stream
       await video.play()
       if (seq !== startSeqRef.current) return
+      if (video.videoWidth && video.videoHeight) {
+        setVideoAspect(video.videoWidth / video.videoHeight)
+      }
       setStatus('live')
 
       const render = () => {
@@ -483,8 +488,22 @@ export default function EspCam() {
       </header>
 
       <main className="draw-live-main">
-        <div className={`camera-stage${isLive ? ' live' : ''}`}>
-          <video ref={videoRef} className="live-feed" playsInline muted autoPlay aria-label="Live camera footage" />
+        <div
+          className={`camera-stage${isLive ? ' live' : ''}`}
+          style={isLive && videoAspect ? { '--video-aspect': String(videoAspect) } : undefined}
+        >
+          <video
+            ref={videoRef}
+            className="live-feed"
+            playsInline
+            muted
+            autoPlay
+            aria-label="Live camera footage"
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget
+              if (v.videoWidth && v.videoHeight) setVideoAspect(v.videoWidth / v.videoHeight)
+            }}
+          />
           <canvas ref={overlayRef} className="scan-overlay" aria-hidden="true" />
           {isLive && (
             <div className="feed-badge" aria-live="polite">

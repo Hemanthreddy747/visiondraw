@@ -94,7 +94,7 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
               hint="How much image detail is analyzed. Higher = more accurate, but slower."
               value={settings.sampleWidth}
               min={160}
-              max={960}
+              max={1280}
               step={40}
               display={`${settings.sampleWidth}px`}
               onChange={(sampleWidth) => set({ sampleWidth })}
@@ -154,7 +154,7 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
               hint="Limits how many dark shapes are tested. Lower = faster, too low may miss the QR."
               value={settings.maxCandidates}
               min={4}
-              max={60}
+              max={80}
               step={2}
               display={String(settings.maxCandidates)}
               onChange={(maxCandidates) => set({ maxCandidates })}
@@ -171,7 +171,7 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
               label="Smallest QR size to detect"
               hint="Lower this if the pen QR is far away or looks small on camera."
               value={settings.minMarkerPx}
-              min={4}
+              min={3}
               max={20}
               step={1}
               display={`${settings.minMarkerPx}px`}
@@ -182,7 +182,7 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
               hint="Digitally zooms in for tiny markers. Higher = better for small QR, but slower."
               value={settings.smallQrZoom}
               min={1}
-              max={3}
+              max={4}
               step={0.5}
               display={`${settings.smallQrZoom}x`}
               onChange={(smallQrZoom) => set({ smallQrZoom })}

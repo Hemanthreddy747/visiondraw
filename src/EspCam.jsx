@@ -8,6 +8,25 @@ import { clampRoi, detectorOptions, loadDetectionSettings, saveDetectionSettings
 
 const LOST_GRACE_MS = 90
 
+function markerAngleDegFromCorners(corners, rotationK) {
+  const [tl, tr, , bl] = corners
+  let a
+  let b
+  switch (rotationK) {
+    case 0: a = tl; b = tr; break
+    case 1: a = bl; b = tl; break
+    case 2: a = tr; b = tl; break
+    default: a = tl; b = bl; break
+  }
+  return (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI
+}
+
+function smoothAngleDeg(prev, next, alpha) {
+  if (prev == null || !Number.isFinite(prev)) return next
+  let delta = ((next - prev + 540) % 360) - 180
+  return prev + delta * (1 - alpha)
+}
+
 function CameraIcon() {
   return (
     <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -81,7 +100,7 @@ export default function EspCam() {
   const [lastSeenAt, setLastSeenAt] = useState(null)
   const [autoLed, setAutoLed] = useState(true)
   const [ledWanted, setLedWantedState] = useState(false)
-  const [debug, setDebug] = useState({ candidateCount: 0, detections: 0, pen: false, inTarget: false, w: 0, h: 0, decodedValues: '' })
+  const [debug, setDebug] = useState({ candidateCount: 0, detections: 0, pen: false, inTarget: false, w: 0, h: 0, decodedValues: '', angleDeg: null, x: null, y: null })
   const [videoAspect, setVideoAspect] = useState(null)
   const [settings, setSettings] = useState(loadDetectionSettings)
   const settingsRef = useRef(settings)
@@ -345,6 +364,34 @@ export default function EspCam() {
             })
             ctx.closePath()
             ctx.stroke()
+            // Center point
+            ctx.fillStyle = inside ? '#22c55e' : '#f59e0b'
+            ctx.beginPath()
+            ctx.arc(toX(det.center.x), toY(det.center.y), 4 * dpr, 0, Math.PI * 2)
+            ctx.fill()
+            // Rotation arrow (shows QR orientation)
+            if (Number.isFinite(det.angleDeg)) {
+              const a = (det.angleDeg * Math.PI) / 180
+              const len = Math.max(18 * dpr, det.borderPx * scale * 0.55)
+              const cx = toX(det.center.x)
+              const cy = toY(det.center.y)
+              const ex = cx + Math.cos(a) * len
+              const ey = cy + Math.sin(a) * len
+              ctx.strokeStyle = '#38bdf8'
+              ctx.fillStyle = '#38bdf8'
+              ctx.lineWidth = 2.5 * dpr
+              ctx.beginPath()
+              ctx.moveTo(cx, cy)
+              ctx.lineTo(ex, ey)
+              ctx.stroke()
+              const ah = 8 * dpr
+              ctx.beginPath()
+              ctx.moveTo(ex, ey)
+              ctx.lineTo(ex - Math.cos(a - 0.45) * ah, ey - Math.sin(a - 0.45) * ah)
+              ctx.lineTo(ex - Math.cos(a + 0.45) * ah, ey - Math.sin(a + 0.45) * ah)
+              ctx.closePath()
+              ctx.fill()
+            }
             ctx.restore()
           }
         }
@@ -386,7 +433,7 @@ export default function EspCam() {
 
           if (!sampleCanvasRef.current) sampleCanvasRef.current = document.createElement('canvas')
           const canvas = sampleCanvasRef.current
-          const effWidth = Math.min(1280, Math.round(s.sampleWidth * s.smallQrZoom))
+          const effWidth = Math.min(1600, Math.round(s.sampleWidth * s.smallQrZoom))
           const scale = Math.min(1, effWidth / src.w)
           const cw = Math.max(1, Math.round(src.w * scale))
           const ch = Math.max(1, Math.round(src.h * scale))
@@ -417,18 +464,35 @@ export default function EspCam() {
           if (nowMs - lastUiUpdateRef.current > 200) {
             lastUiUpdateRef.current = nowMs
             const decodedValues = detections.map((d) => d.value).join(',')
-            const dbg = { candidateCount, detections: detections.length, pen: Boolean(pen), inTarget, w: canvas.width, h: canvas.height, decodedValues }
+            const angleDeg = overlay?._penBox?.angleDeg ?? null
+            const center = penCenterVideo || overlay?._penCenterVideo || null
+            const dbg = {
+              candidateCount,
+              detections: detections.length,
+              pen: Boolean(pen),
+              inTarget,
+              w: canvas.width,
+              h: canvas.height,
+              decodedValues,
+              angleDeg,
+              x: center ? Math.round(center.x) : null,
+              y: center ? Math.round(center.y) : null,
+            }
             if (overlay) overlay._debug = dbg
             setDebug(dbg)
             if (pen) setLastSeenAt(new Date())
           } else if (overlay) {
-            const dbg = overlay._debug || (overlay._debug = { candidateCount: 0, detections: 0, pen: false, inTarget: false, w: canvas.width, h: canvas.height, decodedValues: '' })
+            const dbg = overlay._debug || (overlay._debug = { candidateCount: 0, detections: 0, pen: false, inTarget: false, w: canvas.width, h: canvas.height, decodedValues: '', angleDeg: null, x: null, y: null })
             dbg.candidateCount = candidateCount
             dbg.detections = detections.length
             dbg.pen = Boolean(pen)
             dbg.inTarget = inTarget
             dbg.w = canvas.width
             dbg.h = canvas.height
+            dbg.angleDeg = overlay._penBox?.angleDeg ?? null
+            const c = penCenterVideo || overlay._penCenterVideo
+            dbg.x = c ? Math.round(c.x) : null
+            dbg.y = c ? Math.round(c.y) : null
           }
 
           if (pen) {
@@ -452,7 +516,14 @@ export default function EspCam() {
                     y: prevBox.corners[i].y * smooth + p.y * (1 - smooth),
                   }))
                 : rawCorners
-              overlay._penBox = { corners, inTarget }
+              const rawAngle = markerAngleDegFromCorners(corners, pen.rotationK)
+              const angleDeg = smoothAngleDeg(prevBox?.angleDeg, rawAngle, smooth)
+              const borderPx =
+                corners.reduce((sum, c, i) => {
+                  const n = corners[(i + 1) % 4]
+                  return sum + Math.hypot(n.x - c.x, n.y - c.y)
+                }, 0) / 4
+              overlay._penBox = { corners, inTarget, center: penCenterVideo, angleDeg, borderPx }
               overlay._penCenterVideo = penCenterVideo
             }
             lastSeenPenRef.current = nowMs
@@ -696,7 +767,7 @@ export default function EspCam() {
                 Place the pen QR <strong>inside the white circle</strong> on the camera view to turn the LED on.
               </p>
               <p className="control-hint">
-                Debug: candidates=<strong>{debug.candidateCount}</strong>, decoded=<strong>{debug.detections}</strong>, seen=[<strong>{debug.decodedValues || '-'}</strong>], pen=<strong>{debug.pen ? 'YES' : 'no'}</strong>, inCircle=<strong>{debug.inTarget ? 'YES' : 'no'}</strong>, sample={debug.w}x{debug.h}.
+                Debug: candidates=<strong>{debug.candidateCount}</strong>, decoded=<strong>{debug.detections}</strong>, seen=[<strong>{debug.decodedValues || '-'}</strong>], pen=<strong>{debug.pen ? 'YES' : 'no'}</strong>, inCircle=<strong>{debug.inTarget ? 'YES' : 'no'}</strong>, x=<strong>{debug.x ?? '-'}</strong>, y=<strong>{debug.y ?? '-'}</strong>, angle=<strong>{debug.angleDeg != null ? `${debug.angleDeg.toFixed(1)}°` : '-'}</strong>, sample={debug.w}x{debug.h}.
               </p>
               <div className="dot-actions">
                 <button type="button" className="btn btn-primary" onClick={startCamera} disabled={status === 'live' || status === 'starting'}>Start camera</button>

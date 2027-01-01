@@ -1,13 +1,13 @@
-const STORAGE_KEY = 'visiondraw.detectionSettings.v2'
+const STORAGE_KEY = 'visiondraw.detectionSettings.v3'
 
 export const DEFAULT_DETECTION_SETTINGS = {
   // Speed / sampling
   roiEnabled: true,
   roiScale: 0.35, // fraction of the shorter frame side used as the search window
-  fullScanOnLostMs: 800, // switch to whole-screen scan after pen QR is missing this long
-  sampleWidth: 480, // max width of the frame handed to the detector
+  fullScanOnLostMs: 1500, // switch to whole-screen scan after pen QR is missing this long
+  sampleWidth: 640, // max width of the frame handed to the detector
   detectIntervalMs: 0, // minimum gap between detections (0 = as fast as possible)
-  lowerCameraRes: true, // ask the browser for 640x480 instead of 1280x720
+  lowerCameraRes: false, // request higher camera resolution for small markers
   reuseCanvas: true, // only resize the sample canvas when its size changes
   // Detector shortcuts
   stopOnPen: true, // return as soon as the pen QR is decoded
@@ -16,10 +16,10 @@ export const DEFAULT_DETECTION_SETTINGS = {
   skipDilation: true, // skip the full-frame dilation pass
   fastOrientation: true, // PCA + narrow refinement instead of 115-angle sweep
   skipSubpixel: false, // refine corners for accurate center position
-  maxCandidates: 12, // cap ring candidates processed per frame
+  maxCandidates: 16, // cap ring candidates processed per frame
   // Small / distant QR markers
-  minMarkerPx: 6, // minimum marker border width in sample pixels
-  smallQrZoom: 1, // multiplies sample resolution for extra detail on tiny markers
+  minMarkerPx: 4, // minimum marker border width in sample pixels
+  smallQrZoom: 2, // multiplies sample resolution for extra detail on tiny markers
   // LED trigger latency (ESP32-CAM page)
   ledGlowMs: 80,
   rescanDelayMs: 40,
@@ -28,12 +28,12 @@ export const DEFAULT_DETECTION_SETTINGS = {
 const LIMITS = {
   roiScale: [0.2, 1],
   fullScanOnLostMs: [0, 3000],
-  sampleWidth: [160, 960],
+  sampleWidth: [160, 1280],
   detectIntervalMs: [0, 120],
   threshold: [60, 180],
-  maxCandidates: [4, 60],
-  minMarkerPx: [4, 20],
-  smallQrZoom: [1, 3],
+  maxCandidates: [4, 80],
+  minMarkerPx: [3, 20],
+  smallQrZoom: [1, 4],
   ledGlowMs: [40, 400],
   rescanDelayMs: [20, 300],
 }

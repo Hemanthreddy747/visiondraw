@@ -441,7 +441,7 @@ export default function Draw() {
 
       if (!sampleCanvasRef.current) sampleCanvasRef.current = document.createElement('canvas')
       const canvas = sampleCanvasRef.current
-      const effWidth = Math.min(1280, Math.round(s.sampleWidth * s.smallQrZoom))
+      const effWidth = Math.min(1600, Math.round(s.sampleWidth * s.smallQrZoom))
       const scale = Math.min(1, effWidth / src.w)
       const cw = Math.max(1, Math.round(src.w * scale))
       const ch = Math.max(1, Math.round(src.h * scale))

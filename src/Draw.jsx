@@ -431,7 +431,7 @@ export default function Draw() {
         if (penPx) {
           roi = clampRoi(
             penPx,
-            s.roiScale * Math.min(video.videoWidth, video.videoHeight),
+            Math.max(s.roiScale * Math.min(video.videoWidth, video.videoHeight), Math.min(video.videoWidth, video.videoHeight) * 0.3),
             video.videoWidth,
             video.videoHeight,
           )

@@ -1,12 +1,12 @@
-const STORAGE_KEY = 'visiondraw.detectionSettings.v1'
+const STORAGE_KEY = 'visiondraw.detectionSettings.v2'
 
 export const DEFAULT_DETECTION_SETTINGS = {
   // Speed / sampling
   roiEnabled: true,
-  roiScale: 0.45, // fraction of the shorter frame side used as the search window
-  fullScanOnLostMs: 1000, // switch to whole-screen scan after pen QR is missing this long
-  sampleWidth: 320, // max width of the frame handed to the detector
-  detectIntervalMs: 30, // minimum gap between detections
+  roiScale: 0.35, // fraction of the shorter frame side used as the search window
+  fullScanOnLostMs: 800, // switch to whole-screen scan after pen QR is missing this long
+  sampleWidth: 480, // max width of the frame handed to the detector
+  detectIntervalMs: 0, // minimum gap between detections (0 = as fast as possible)
   lowerCameraRes: true, // ask the browser for 640x480 instead of 1280x720
   reuseCanvas: true, // only resize the sample canvas when its size changes
   // Detector shortcuts
@@ -15,7 +15,7 @@ export const DEFAULT_DETECTION_SETTINGS = {
   threshold: 110, // fixed luminance cutoff
   skipDilation: true, // skip the full-frame dilation pass
   fastOrientation: true, // PCA + narrow refinement instead of 115-angle sweep
-  skipSubpixel: true, // skip 4x fitEdge corner refinement
+  skipSubpixel: false, // refine corners for accurate center position
   maxCandidates: 12, // cap ring candidates processed per frame
   // Small / distant QR markers
   minMarkerPx: 6, // minimum marker border width in sample pixels

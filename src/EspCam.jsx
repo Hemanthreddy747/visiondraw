@@ -6,7 +6,7 @@ import CameraPicker from './CameraPicker'
 import { applyCameraZoom, cameraRestartKey, cameraVideoConstraints, loadCameraSettings, readCameraCapabilities, saveCameraSettings } from './cameraSettings'
 import { clampRoi, detectorOptions, loadDetectionSettings, saveDetectionSettings } from './detectionSettings'
 
-const LOST_GRACE_MS = 150
+const LOST_GRACE_MS = 90
 
 function CameraIcon() {
   return (
@@ -205,6 +205,7 @@ export default function EspCam() {
     if (overlayRef.current) {
       overlayRef.current._penBox = null
       overlayRef.current._penCenterVideo = null
+      overlayRef.current._penVelocityVideo = null
     }
     inFlightRef.current = false
     lastSeenPenRef.current = 0
@@ -360,17 +361,26 @@ export default function EspCam() {
           const nowMs = performance.now()
           const target = { x: v.videoWidth * 0.5, y: v.videoHeight * 0.5, r: Math.min(v.videoWidth, v.videoHeight) * 0.16 }
 
-          // Fast ROI only while tracking a recently seen pen. Otherwise scan the whole
-          // frame so the pen QR can be found anywhere on screen and reacquired after loss.
+          // Fast ROI: keep scanning around the last known pen area (next scans stay local).
+          // Only fall back to a full-frame scan after the pen has been missing long enough.
           let roi = null
           const lastCenter = overlay?._penCenterVideo
+          const lastVel = overlay?._penVelocityVideo || { x: 0, y: 0 }
+          const seenAgo = lastSeenPenRef.current > 0 ? nowMs - lastSeenPenRef.current : Infinity
           if (
             s.roiEnabled &&
             s.roiScale < 1 &&
             lastCenter &&
-            nowMs - lastSeenPenRef.current < s.fullScanOnLostMs
+            seenAgo < s.fullScanOnLostMs
           ) {
-            roi = clampRoi(lastCenter, s.roiScale * Math.min(v.videoWidth, v.videoHeight), v.videoWidth, v.videoHeight)
+            const predicted = {
+              x: lastCenter.x + lastVel.x * Math.min(seenAgo, 120),
+              y: lastCenter.y + lastVel.y * Math.min(seenAgo, 120),
+            }
+            const ageBoost = Math.min(1, seenAgo / Math.max(1, s.fullScanOnLostMs))
+            const baseRoi = Math.max(s.roiScale * Math.min(v.videoWidth, v.videoHeight), Math.min(v.videoWidth, v.videoHeight) * 0.3)
+            const roiSize = Math.min(Math.max(v.videoWidth, v.videoHeight), baseRoi * (1 + ageBoost * 0.8))
+            roi = clampRoi(predicted, roiSize, v.videoWidth, v.videoHeight)
           }
           const src = roi || { x: 0, y: 0, w: v.videoWidth, h: v.videoHeight }
 
@@ -422,17 +432,33 @@ export default function EspCam() {
           }
 
           if (pen) {
+            if (overlay) {
+              const prevCenter = overlay._penCenterVideo
+              const dt = Math.max(1, nowMs - lastSeenPenRef.current)
+              if (prevCenter && lastSeenPenRef.current > 0) {
+                const vx = (penCenterVideo.x - prevCenter.x) / dt
+                const vy = (penCenterVideo.y - prevCenter.y) / dt
+                const prevV = overlay._penVelocityVideo || { x: 0, y: 0 }
+                overlay._penVelocityVideo = { x: prevV.x * 0.6 + vx * 0.4, y: prevV.y * 0.6 + vy * 0.4 }
+              } else {
+                overlay._penVelocityVideo = { x: 0, y: 0 }
+              }
+              const rawCorners = pen.corners.map(toVideo)
+              const prevBox = overlay._penBox
+              const smooth = prevBox && prevBox.corners?.length === 4 ? 0.35 : 0
+              const corners = smooth
+                ? rawCorners.map((p, i) => ({
+                    x: prevBox.corners[i].x * smooth + p.x * (1 - smooth),
+                    y: prevBox.corners[i].y * smooth + p.y * (1 - smooth),
+                  }))
+                : rawCorners
+              overlay._penBox = { corners, inTarget }
+              overlay._penCenterVideo = penCenterVideo
+            }
             lastSeenPenRef.current = nowMs
             if (!penDetectedRef.current) {
               penDetectedRef.current = true
               setPenDetected(true)
-            }
-            if (overlay) {
-              overlay._penBox = {
-                corners: pen.corners.map(toVideo),
-                inTarget,
-              }
-              overlay._penCenterVideo = penCenterVideo
             }
             if (autoLedRef.current && !pulsingRef.current) {
               // Pulse LED when pen QR is inside the circle, using settings-driven durations.
@@ -448,7 +474,11 @@ export default function EspCam() {
           } else {
             if (overlay) {
               overlay._penBox = null
-              overlay._penCenterVideo = null
+              // Keep last known position so the next scan stays around the same area.
+              // Decay velocity so a missed frame doesn't push the ROI away.
+              if (overlay._penVelocityVideo) {
+                overlay._penVelocityVideo = { x: overlay._penVelocityVideo.x * 0.4, y: overlay._penVelocityVideo.y * 0.4 }
+              }
             }
             const since = nowMs - lastSeenPenRef.current
             if (lastSeenPenRef.current > 0 && since > LOST_GRACE_MS) {
@@ -477,9 +507,9 @@ export default function EspCam() {
 
       const loop = async (now) => {
         if (seq !== startSeqRef.current || !streamRef.current) return
-        if (!inFlightRef.current && now - lastSampleRef.current >= settingsRef.current.detectIntervalMs) {
+        if (!inFlightRef.current && !scanPausedRef.current && now - lastSampleRef.current >= settingsRef.current.detectIntervalMs) {
           lastSampleRef.current = now
-          detect()
+          void detect() // don't block the render loop on detection
         }
         render()
         rafRef.current = requestAnimationFrame(loop)

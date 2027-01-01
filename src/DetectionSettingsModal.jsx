@@ -1,4 +1,4 @@
-import { useState } from 'react'
+﻿import { useState } from 'react'
 import { DEFAULT_DETECTION_SETTINGS } from './detectionSettings'
 
 function GearIcon() {
@@ -55,14 +55,14 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
         type="button"
         className="feed-settings-btn"
         onClick={() => setOpen(true)}
-        aria-label="Detection speed settings"
-        title="Detection speed settings"
+        aria-label="Detection settings"
+        title="Detection settings"
       >
         <GearIcon />
       </button>
 
       {open && (
-        <div className="marker-modal" role="dialog" aria-modal="true" aria-label="Detection speed settings">
+        <div className="marker-modal" role="dialog" aria-modal="true" aria-label="Detection settings">
           <button
             type="button"
             className="marker-modal-backdrop"
@@ -71,22 +71,51 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
           />
           <div className="settings-card">
             <div className="marker-modal-head">
-              <h2 style={{ fontSize: 19, fontWeight: 750 }}>Detection speed</h2>
+              <h2 style={{ fontSize: 19, fontWeight: 750 }}>Detection settings</h2>
               <button type="button" className="btn btn-secondary" onClick={() => setOpen(false)}>Close</button>
             </div>
             <p className="settings-note">
-              Tune how fast the QR detector runs. Lower resolution, smaller search window and shorter intervals = faster detection. Changes apply immediately and are saved.
+              Controls how the camera finds the pen QR. Changes apply immediately and are saved.
             </p>
 
-            <h3 className="settings-group-title">Sampling &amp; cadence</h3>
+            <h3 className="settings-group-title">1. Speed</h3>
+            <SliderRow
+              label="Scan delay"
+              hint="Wait time between scans. 0 = scan every frame (fastest)."
+              value={settings.detectIntervalMs}
+              min={0}
+              max={120}
+              step={5}
+              display={settings.detectIntervalMs === 0 ? '0ms (every frame)' : `${settings.detectIntervalMs}ms`}
+              onChange={(detectIntervalMs) => set({ detectIntervalMs })}
+            />
+            <SliderRow
+              label="Scan detail"
+              hint="How much image detail is analyzed. Higher = more accurate, but slower."
+              value={settings.sampleWidth}
+              min={160}
+              max={960}
+              step={40}
+              display={`${settings.sampleWidth}px`}
+              onChange={(sampleWidth) => set({ sampleWidth })}
+            />
             <ToggleRow
-              label="Search window (ROI)"
-              hint="While the pen QR is tracked, scan only a small window around it; otherwise scan the whole screen"
+              label="Use lower camera resolution"
+              hint="Requests a smaller camera image (640x480) so scanning is faster."
+              checked={settings.lowerCameraRes}
+              onChange={(lowerCameraRes) => set({ lowerCameraRes })}
+            />
+
+            <h3 className="settings-group-title">2. Search area (around pen)</h3>
+            <ToggleRow
+              label="Follow the pen (local search)"
+              hint="After the pen is found, scan mostly around its last position instead of the whole screen."
               checked={settings.roiEnabled}
               onChange={(roiEnabled) => set({ roiEnabled })}
             />
             <SliderRow
-              label="Search window size"
+              label="Local search size"
+              hint="Size of the area scanned around the last pen position. Smaller = faster."
               value={Math.round(settings.roiScale * 100)}
               min={20}
               max={100}
@@ -97,92 +126,32 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
             />
             <SliderRow
               label="Full-screen rescan after"
-              hint="Switch to full-frame detection when pen QR is missing for this long (0 = always full screen)"
+              hint="If the pen is not seen for this long, scan the whole screen to find it again."
               value={settings.fullScanOnLostMs}
               min={0}
               max={3000}
               step={100}
-              display={settings.fullScanOnLostMs === 0 ? 'always' : `${settings.fullScanOnLostMs}ms`}
+              display={settings.fullScanOnLostMs === 0 ? 'Always full screen' : `${settings.fullScanOnLostMs}ms`}
               disabled={!settings.roiEnabled}
               onChange={(fullScanOnLostMs) => set({ fullScanOnLostMs })}
             />
-            <SliderRow
-              label="Sample width"
-              hint="Downscale video before scanning"
-              value={settings.sampleWidth}
-              min={160}
-              max={960}
-              step={40}
-              display={`${settings.sampleWidth}px`}
-              onChange={(sampleWidth) => set({ sampleWidth })}
-            />
-            <SliderRow
-              label="Detection interval"
-              hint="Time between scans (0 = every frame)"
-              value={settings.detectIntervalMs}
-              min={0}
-              max={120}
-              step={5}
-              display={`${settings.detectIntervalMs}ms`}
-              onChange={(detectIntervalMs) => set({ detectIntervalMs })}
-            />
-            <ToggleRow
-              label="Low camera resolution"
-              hint="Request 640x480 from the camera"
-              checked={settings.lowerCameraRes}
-              onChange={(lowerCameraRes) => set({ lowerCameraRes })}
-            />
-            <ToggleRow
-              label="Reuse sample canvas"
-              hint="Avoid reallocating the canvas each frame"
-              checked={settings.reuseCanvas}
-              onChange={(reuseCanvas) => set({ reuseCanvas })}
-            />
 
-            <h3 className="settings-group-title">Detector shortcuts</h3>
+            <h3 className="settings-group-title">3. Accuracy</h3>
             <ToggleRow
-              label="Stop on first pen QR"
-              hint="Skip remaining candidates once pen is found"
-              checked={settings.stopOnPen}
-              onChange={(stopOnPen) => set({ stopOnPen })}
+              label="Precise corner detection"
+              hint="Refines the QR corners for a more accurate pen position (recommended)."
+              checked={!settings.skipSubpixel}
+              onChange={(v) => set({ skipSubpixel: !v })}
             />
             <ToggleRow
-              label="Fixed threshold"
-              hint="Skip Otsu histogram/threshold calculation"
-              checked={settings.fixedThreshold}
-              onChange={(fixedThreshold) => set({ fixedThreshold })}
-            />
-            <SliderRow
-              label="Threshold value"
-              value={settings.threshold}
-              min={60}
-              max={180}
-              step={5}
-              display={String(settings.threshold)}
-              disabled={!settings.fixedThreshold}
-              onChange={(threshold) => set({ threshold })}
-            />
-            <ToggleRow
-              label="Skip dilation pass"
-              hint="Remove the extra full-frame dilation"
-              checked={settings.skipDilation}
-              onChange={(skipDilation) => set({ skipDilation })}
-            />
-            <ToggleRow
-              label="Fast orientation"
-              hint="PCA angle + narrow refinement instead of 115-angle sweep"
+              label="Fast angle detection"
+              hint="Uses a quicker method to read the QR orientation. Keep on for speed."
               checked={settings.fastOrientation}
               onChange={(fastOrientation) => set({ fastOrientation })}
             />
-            <ToggleRow
-              label="Skip subpixel corners"
-              hint="Skip 4x edge fitting per candidate"
-              checked={settings.skipSubpixel}
-              onChange={(skipSubpixel) => set({ skipSubpixel })}
-            />
             <SliderRow
-              label="Max candidates"
-              hint="Cap number of ring candidates checked per frame"
+              label="Max shapes to check per frame"
+              hint="Limits how many dark shapes are tested. Lower = faster, too low may miss the QR."
               value={settings.maxCandidates}
               min={4}
               max={60}
@@ -190,11 +159,17 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
               display={String(settings.maxCandidates)}
               onChange={(maxCandidates) => set({ maxCandidates })}
             />
+            <ToggleRow
+              label="Stop after pen is found"
+              hint="Once the pen QR is detected, skip checking other shapes in that frame."
+              checked={settings.stopOnPen}
+              onChange={(stopOnPen) => set({ stopOnPen })}
+            />
 
-            <h3 className="settings-group-title">Small QR markers</h3>
+            <h3 className="settings-group-title">4. Small / distant QR</h3>
             <SliderRow
-              label="Smallest QR to detect"
-              hint="Lower to catch tiny or distant markers"
+              label="Smallest QR size to detect"
+              hint="Lower this if the pen QR is far away or looks small on camera."
               value={settings.minMarkerPx}
               min={4}
               max={20}
@@ -204,18 +179,19 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
             />
             <SliderRow
               label="Small QR detail boost"
-              hint="Multiply sample resolution for tiny markers (slower)"
+              hint="Digitally zooms in for tiny markers. Higher = better for small QR, but slower."
               value={settings.smallQrZoom}
               min={1}
               max={3}
               step={0.5}
-              display={`${settings.smallQrZoom}×`}
+              display={`${settings.smallQrZoom}x`}
               onChange={(smallQrZoom) => set({ smallQrZoom })}
             />
 
-            <h3 className="settings-group-title">LED trigger timing</h3>
+            <h3 className="settings-group-title">5. LED trigger (ESP32 page)</h3>
             <SliderRow
-              label="LED glow duration"
+              label="LED on time"
+              hint="How long the LED stays on when the pen is inside the target circle."
               value={settings.ledGlowMs}
               min={40}
               max={400}
@@ -224,7 +200,8 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
               onChange={(ledGlowMs) => set({ ledGlowMs })}
             />
             <SliderRow
-              label="Scan pause after trigger"
+              label="Pause before next scan"
+              hint="Short pause after triggering the LED, then scanning resumes."
               value={settings.rescanDelayMs}
               min={20}
               max={300}
@@ -233,13 +210,44 @@ export default function DetectionSettings({ settings, onChange, onReset }) {
               onChange={(rescanDelayMs) => set({ rescanDelayMs })}
             />
 
+            <h3 className="settings-group-title">Advanced</h3>
+            <ToggleRow
+              label="Use fixed brightness cutoff"
+              hint="Faster black/white detection. Turn off to auto-adjust to lighting (slower)."
+              checked={settings.fixedThreshold}
+              onChange={(fixedThreshold) => set({ fixedThreshold })}
+            />
+            <SliderRow
+              label="Brightness cutoff"
+              hint="Only used when fixed brightness cutoff is on. Lower = only very dark marks count."
+              value={settings.threshold}
+              min={60}
+              max={180}
+              step={5}
+              display={String(settings.threshold)}
+              disabled={!settings.fixedThreshold}
+              onChange={(threshold) => set({ threshold })}
+            />
+            <ToggleRow
+              label="Extra shape cleanup (slower)"
+              hint="Helps broken marker edges, but adds processing time. Usually not needed."
+              checked={!settings.skipDilation}
+              onChange={(v) => set({ skipDilation: !v })}
+            />
+            <ToggleRow
+              label="Reuse scan memory"
+              hint="Avoids recreating image buffers each frame. Keep on for speed."
+              checked={settings.reuseCanvas}
+              onChange={(reuseCanvas) => set({ reuseCanvas })}
+            />
+
             <div className="dot-actions" style={{ marginTop: 6 }}>
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={() => onReset({ ...DEFAULT_DETECTION_SETTINGS })}
               >
-                Fast defaults
+                Reset to fast defaults
               </button>
               <button type="button" className="btn btn-secondary" onClick={() => setOpen(false)}>
                 Done
